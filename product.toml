@@ -7,3 +7,5 @@ name = "mDesk"
 env_prefix = "MDESK"
 # The macOS bundle identifier (the development build adds `.dev`).
 bundle_id = "com.cagatayldzz.mdesk"
+# The GitHub repository that publishes the releases the app updates itself from.
+repository = "https://github.com/cagatayldzz/mDesk"

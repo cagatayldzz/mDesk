@@ -1,17 +1,27 @@
 //! The window: this Mac's sharing switch, the computers in sight and, while connected, the other screen.
 
-use crate::{sharing::Sharing, viewing::Viewing, Disconnect};
+use crate::{
+  components::{card, heading, row},
+  preferences::Preferences,
+  settings::Page,
+  sharing::Sharing,
+  theme::{self, colors},
+  updates::{AppUpdate, UPDATES_ENABLED},
+  viewing::Viewing,
+  Disconnect, OpenSettings,
+};
 use futures::StreamExt as _;
 use gpui_kit::{
   component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    h_flex,
     switch::Switch,
-    ActiveTheme as _,
+    ActiveTheme as _, Icon, Sizable as _, TitleBar,
   },
   *,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 use ws_link::{Network, Peer, PeerEvent};
 
 /// The state of the window.
@@ -32,16 +42,45 @@ pub struct Home {
   pub(crate) focus: FocusHandle,
   /// Follows the computers coming and going.
   _browsing: Option<Task<()>>,
+  /// Where the choices are stored.
+  pub(crate) data_dir: PathBuf,
+  /// What the person chose in Settings.
+  pub(crate) preferences: Preferences,
+  /// The page of Settings that is showing.
+  pub(crate) settings: Option<Page>,
+  /// Where the app's own update is.
+  pub(crate) update: AppUpdate,
+  /// The running update check or download.
+  pub(crate) _updating: Option<Task<()>>,
+  /// Follows the macOS appearance.
+  _appearance: Subscription,
 }
 
 /// Creating the window's view and following the network.
 impl Home {
-  /// Start discovery. Nothing is shared until the person switches it on.
-  pub fn new(name: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+  /// Start discovery. Nothing is shared until the person switches it on, now or with the launch setting.
+  pub fn new(name: String, data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
     let focus = cx.focus_handle();
     focus.focus(window, cx);
-    let mut home =
-      Self { name: name.into(), network: None, peers: BTreeMap::new(), sharing: None, viewing: None, error: None, focus, _browsing: None };
+    let preferences = Preferences::load(&data_dir);
+    theme::apply(preferences.theme, window, cx);
+    let appearance = cx.observe_window_appearance(window, |this, window, cx| theme::apply(this.preferences.theme, window, cx));
+    let mut home = Self {
+      name: name.into(),
+      network: None,
+      peers: BTreeMap::new(),
+      sharing: None,
+      viewing: None,
+      error: None,
+      focus,
+      _browsing: None,
+      data_dir,
+      preferences,
+      settings: None,
+      update: AppUpdate::Idle,
+      _updating: None,
+      _appearance: appearance,
+    };
     match Network::new().and_then(|network| network.browse().map(|events| (network, events))) {
       Ok((network, mut events)) => {
         home.network = Some(network);
@@ -62,6 +101,12 @@ impl Home {
       }
       Err(error) => home.error = Some(error.to_string().into()),
     }
+    if home.preferences.share_on_launch {
+      home.set_sharing(true, cx);
+    }
+    if UPDATES_ENABLED && home.preferences.check_updates {
+      home.check_update(cx);
+    }
     home
   }
 
@@ -79,53 +124,67 @@ impl Home {
         )
         .into_any_element();
     }
-    div()
-      .flex()
-      .flex_col()
-      .gap_2()
-      .children(peers.into_iter().map(|peer| {
+    let palette = colors(cx);
+    let rows = peers
+      .into_iter()
+      .map(|peer| {
         let target = peer.clone();
-        div()
-          .flex()
-          .items_center()
-          .justify_between()
-          .gap_3()
-          .p_3()
-          .border_1()
-          .border_color(cx.theme().border)
-          .rounded_md()
-          .child(div().child(SharedString::from(peer.name.clone())))
-          .child(
-            Button::new(SharedString::from(format!("view-{}", peer.key)))
-              .label("View screen")
-              .primary()
-              .on_click(cx.listener(move |this, _, _, cx| this.view(target.clone(), cx))),
-          )
-      }))
-      .into_any_element()
+        let view = Button::new(SharedString::from(format!("view-{}", peer.key)))
+          .label("View screen")
+          .primary()
+          .small()
+          .on_click(cx.listener(move |this, _, _, cx| this.view(target.clone(), cx)));
+        row(peer.name.clone(), "Sharing its screen", view, &palette)
+      })
+      .collect();
+    card(&palette, rows).into_any_element()
   }
 
   /// The page shown while not connected.
   fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
-    let heading = |text: &'static str| div().text_sm().text_color(cx.theme().muted_foreground).child(text);
+    let palette = colors(cx);
+    let share = Switch::new("share").checked(self.sharing.is_some()).on_click(cx.listener(|this, share: &bool, _, cx| this.set_sharing(*share, cx)));
+    let status = if self.sharing.is_some() { "Other Macs can ask to see this screen" } else { "Screen sharing is off" };
     div()
       .flex_1()
       .flex()
       .flex_col()
       .gap_3()
       .p_5()
-      .child(heading("This Mac"))
-      .child(
-        div().flex().items_center().justify_between().gap_3().child(div().child(self.name.clone())).child(
-          Switch::new("share")
-            .label("Share my screen")
-            .checked(self.sharing.is_some())
-            .on_click(cx.listener(|this, share: &bool, _, cx| this.set_sharing(*share, cx))),
-        ),
-      )
-      .child(heading("Nearby Macs"))
+      .child(heading("This Mac", &palette))
+      .child(card(&palette, vec![row(self.name.clone(), status, share, &palette)]))
+      .child(heading("Nearby Macs", &palette))
       .child(self.computers(cx))
       .into_any_element()
+  }
+
+  /// The band at the top of the window: the name, a found update and the way into Settings.
+  fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    let update = matches!(self.update, AppUpdate::Available(_) | AppUpdate::Ready(..)).then(|| {
+      Button::new("title-update")
+        .label("Update available")
+        .small()
+        .primary()
+        .on_click(cx.listener(|this, _, _, cx| this.open_settings(Page::About, cx)))
+    });
+    TitleBar::new().child(
+      h_flex()
+        .size_full()
+        .items_center()
+        .gap_2()
+        .pr_3()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ws_product::NAME))
+        .child(div().flex_1())
+        .children(update)
+        .child(
+          Button::new("title-settings")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path("icons/settings.svg"))
+            .tooltip("Settings (⌘,)")
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(Page::General, cx))),
+        ),
+    )
   }
 }
 
@@ -133,15 +192,25 @@ impl Home {
 impl Render for Home {
   /// Requests and watchers stay on top, whatever else is shown.
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let body = if self.viewing.is_some() { self.viewing_page(cx) } else { self.start_page(cx) };
+    let body = match self.settings {
+      Some(page) => self.settings_page(page, cx),
+      None if self.viewing.is_some() => self.viewing_page(cx),
+      None => self.start_page(cx),
+    };
     div()
       .track_focus(&self.focus)
-      .on_action(cx.listener(|this, _: &Disconnect, _, cx| this.disconnect(cx)))
+      // Closing leaves Settings first, so that it does not end a connection that is out of sight.
+      .on_action(cx.listener(|this, _: &Disconnect, _, cx| match this.settings {
+        Some(_) => this.close_settings(cx),
+        None => this.disconnect(cx),
+      }))
+      .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(Page::General, cx)))
       .size_full()
       .flex()
       .flex_col()
       .bg(cx.theme().background)
       .text_color(cx.theme().foreground)
+      .child(self.title_bar(cx))
       .children(self.requests(cx))
       .children(self.watchers(cx))
       .children(self.error.clone().map(|error| {

@@ -19,8 +19,10 @@ fn main() {
   let file = manifest.join("../../product.toml");
   println!("cargo:rerun-if-changed={}", file.display());
   let text = fs::read_to_string(&file).unwrap_or_else(|error| panic!("could not read {}: {error}", file.display()));
-  let constants: String =
-    ["name", "env_prefix", "bundle_id"].iter().map(|key| format!("pub const {}: &str = {:?};\n", key.to_uppercase(), value(&text, key))).collect();
+  let constants: String = ["name", "env_prefix", "bundle_id", "repository"]
+    .iter()
+    .map(|key| format!("pub const {}: &str = {:?};\n", key.to_uppercase(), value(&text, key)))
+    .collect();
   let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output directory")).join("product.rs");
   fs::write(out, constants).expect("could not write the constants");
 }

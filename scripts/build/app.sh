@@ -49,6 +49,7 @@ run_check() {
   while IFS= read -r -d '' script; do
     bash -n "$script"
   done < <(find scripts crates -type f -name '*.sh' -print0)
+  bash scripts/tests/run.sh
   cargo fmt --all -- --check
   cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace

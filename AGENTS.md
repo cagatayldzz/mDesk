@@ -16,7 +16,7 @@ The product's name is written in `product.toml` only; code, scripts and workflow
 
 One language per file: never write shell, AppleScript or any other language inside a Rust string.
 
-Workspace: `apps/*` (executables), `crates/*` (libraries). Dependencies: `apps/mdesk-desktop` → `app` → `ui` → `link`, `capture`; `capture` → `link`. Keep the executable a thin entry point. `link` and `capture` never depend on the interface. No `unsafe` (`unsafe_code = "deny"`). Update `docs/` when the architecture or the wire protocol changes.
+Workspace: `apps/*` (executables), `crates/*` (libraries). Dependencies: `apps/mdesk-desktop` → `app` → `ui` → `link`, `capture`, `updater`; `capture` → `link`. Keep the executable a thin entry point. `link`, `capture` and `updater` never depend on the interface. No `unsafe` (`unsafe_code = "deny"`). Update `docs/` when the architecture or the wire protocol changes.
 
 # Interface
 

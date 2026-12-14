@@ -1,0 +1,78 @@
+# Test, choose the version, build and notarize the macOS app, then publish one release that installed apps update themselves from.
+# Request it with scripts/release/release.sh. See docs/releasing.md.
+
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: macos-15
+    timeout-minutes: 90
+    # Publishing writes the release and its tag; reading workflow runs is what the gate needs.
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Check signing secrets before anything slow.
+      - name: Validate release requirements
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          for variable in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+            test -n "${!variable}" || { echo "Add the $variable Actions secret." >&2; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Require CI success for this commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash scripts/release/release.sh gate
+      - name: Prepare the version
+        id: version
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash scripts/release/release.sh prepare
+      - name: Generate release notes
+        run: bash scripts/release/release.sh notes
+      # With no name, rustup installs what rust-toolchain.toml says.
+      - run: rustup toolchain install
+      - name: Build the application
+        env:
+          # Built into the app: an update must be signed by this team.
+          UPDATE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/build/app.sh release --build
+      - name: Sign and notarize
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: bash scripts/release/notarize-app.sh
+      - name: Package
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: bash scripts/release/release.sh package
+      - name: Publish GitHub release
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ steps.version.outputs.sha }}
+        run: bash scripts/release/release.sh publish

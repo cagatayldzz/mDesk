@@ -16,6 +16,11 @@ The first time, macOS asks for access to the local network and, on the shared Ma
 
 The connection is encrypted. See [docs/architecture.md](docs/architecture.md).
 
+## Settings and updates
+
+⌘, opens Settings: the appearance, sharing at launch, and the version with its updates. Release builds update themselves from
+GitHub releases after verifying them; see [docs/releasing.md](docs/releasing.md).
+
 ## Requirements
 
 - macOS 15 or later

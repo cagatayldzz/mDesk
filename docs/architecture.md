@@ -2,10 +2,11 @@
 
 ```
 apps/mdesk-desktop ──► app ──► ui ──► link      discovery, encrypted connection, wire protocol
-                                  └─► capture   screen capture, H.264 encoding and decoding (depends on link)
+                                  ├─► capture   screen capture, H.264 encoding and decoding (depends on link)
+                                  └─► updater   self-update from GitHub releases (see releasing.md)
 ```
 
-`product` turns `product.toml` into constants; any crate that shows or announces the name uses it.
+`product` turns `product.toml` into constants and names the data directory (`settings.json`, the launch marker).
 
 Every instance can both share its screen and view another one, so two Macs can look at each other at the same time.
 

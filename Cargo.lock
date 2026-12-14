@@ -9134,6 +9134,7 @@ dependencies = [
  "gpui-kit-assets",
  "ws-product",
  "ws-ui",
+ "ws-updater",
 ]
 
 [[package]]
@@ -9178,8 +9179,20 @@ dependencies = [
  "gpui-kit",
  "gpui-kit-assets",
  "image",
+ "serde",
+ "serde_json",
+ "tempfile",
  "ws-capture",
  "ws-link",
+ "ws-product",
+ "ws-updater",
+]
+
+[[package]]
+name = "ws-updater"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "ws-product",
 ]
 

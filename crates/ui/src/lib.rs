@@ -1,11 +1,17 @@
 //! Interface views built with GPUI Kit.
 
+mod components;
 mod home;
+mod preferences;
+mod settings;
 mod sharing;
+mod theme;
+mod updates;
 mod viewing;
 
 use gpui_kit::*;
 
-actions!(app, [Quit, Disconnect]);
+actions!(app, [Quit, Disconnect, OpenSettings]);
 
 pub use home::Home;
+pub use preferences::{Preferences, ThemeChoice};
