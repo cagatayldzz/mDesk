@@ -42,3 +42,8 @@ codegen-units = 16
 [profile.dev.package."*"]
 debug = false
 opt-level = 3
+
+# The wildcard above leaves out workspace members. Converting decoded pixels runs on every picture and is more than ten times
+# slower without optimization, which makes the viewed screen stutter in development builds.
+[profile.dev.package.ws-capture]
+opt-level = 3

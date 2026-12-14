@@ -15,7 +15,7 @@ Every instance can both share its screen and view another one, so two Macs can l
 2. The viewer opens a TCP connection. Both run `Noise_XX_25519_ChaChaPoly_SHA256` with keys made for this connection only.
 3. They exchange two random values (commit, challenge, reveal) and derive the same six digits from them and the handshake.
 4. The host's person compares the digits and allows or refuses. Nothing is captured before "Allow".
-5. The host captures the main display, encodes it in hardware and sends H.264 units. The viewer decodes them in software.
+5. The host captures the main display without the windows of this app (which would repeat the screen inside itself), encodes it in hardware and sends H.264 units. The viewer decodes them in software.
 
 ## Wire format
 

@@ -103,6 +103,23 @@ fn fitted(width: u32, height: u32) -> (u32, u32) {
   (scaled(width), scaled(height))
 }
 
+/// The running copies of this app. Leaving their windows out of the picture keeps a viewer that runs on this Mac, or one that
+/// this Mac is watching in return, from repeating the screen inside itself without end.
+fn own_applications(applications: &[SCRunningApplication]) -> Vec<&SCRunningApplication> {
+  let process = i32::try_from(std::process::id()).ok();
+  let is_this = |application: &SCRunningApplication| Some(application.process_id()) == process;
+  // Other copies are recognized by the bundle identifier, which a binary started outside a bundle does not have.
+  let identifier = applications
+    .iter()
+    .find(|application| is_this(application))
+    .map(SCRunningApplication::bundle_identifier)
+    .filter(|identifier| !identifier.is_empty());
+  applications
+    .iter()
+    .filter(|application| is_this(application) || identifier.as_ref().is_some_and(|own| application.bundle_identifier() == *own))
+    .collect()
+}
+
 /// The main display of this Mac.
 pub struct MainDisplay;
 
@@ -113,7 +130,12 @@ impl ScreenSource for MainDisplay {
     let failed = |error: String| format!("Could not capture the screen: {error}. {PERMISSION_HINT}.");
     let content = SCShareableContent::get().map_err(|error| failed(error.to_string()))?;
     let display = content.displays().into_iter().next().ok_or_else(|| failed("there is no display".into()))?;
-    let filter = SCContentFilter::create().with_display(&display).with_excluding_windows(&[]).build().map_err(|error| failed(error.to_string()))?;
+    let applications = content.applications();
+    let filter = SCContentFilter::create()
+      .with_display(&display)
+      .with_excluding_applications(&own_applications(&applications), &[])
+      .build()
+      .map_err(|error| failed(error.to_string()))?;
     // The display reports points; a Retina display has twice as many pixels, up to the limit.
     let (width, height) = fitted(display.width() * 2, display.height() * 2);
     let configuration = SCStreamConfiguration::new()
