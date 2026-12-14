@@ -19,3 +19,11 @@ doctest = false
 ws-product.workspace = true
 gpui-kit.workspace = true
 gpui-kit-assets.workspace = true
+ws-link.workspace = true
+ws-capture.workspace = true
+futures.workspace = true
+# The pixel container GPUI draws from.
+image = { version = "0.25", default-features = false }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

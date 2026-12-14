@@ -18,4 +18,5 @@ doctest = false
 [dependencies]
 ws-ui.workspace = true
 gpui-kit-assets.workspace = true
+ws-product.workspace = true
 gpui-kit.workspace = true

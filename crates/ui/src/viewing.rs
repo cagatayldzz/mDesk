@@ -1,0 +1,185 @@
+//! Looking at another computer's screen.
+
+use crate::home::Home;
+use futures::StreamExt as _;
+use gpui_kit::{
+  component::{
+    button::Button,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    ActiveTheme as _,
+  },
+  *,
+};
+use std::sync::Arc;
+use ws_capture::{Decoder, Picture};
+use ws_link::{Peer, Viewer, ViewerEvent};
+
+/// How far the connection got.
+enum Stage {
+  Connecting,
+  /// The other person compares this code.
+  Waiting(SharedString),
+  Watching,
+  /// Over, with what to say about it.
+  Ended(SharedString),
+}
+
+/// A connection to another computer.
+pub(crate) struct Viewing {
+  name: SharedString,
+  stage: Stage,
+  /// The newest picture.
+  image: Option<Arc<RenderImage>>,
+  /// Disconnects when dropped.
+  _viewer: Viewer,
+  /// Follows what the host sends.
+  _events: Task<()>,
+}
+
+/// Turn a decoded picture into what GPUI draws.
+fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
+  let pixels = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
+  Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
+/// Viewing another screen.
+impl Home {
+  /// Asks to see a computer's screen.
+  pub(crate) fn view(&mut self, peer: Peer, cx: &mut Context<Self>) {
+    self.disconnect(cx);
+    let connected = Viewer::connect(&self.name, peer.addresses).map_err(|error| error.to_string());
+    let (viewer, mut events, mut decoder) = match connected.and_then(|(viewer, events)| Ok((viewer, events, Decoder::new()?))) {
+      Ok(parts) => parts,
+      Err(error) => {
+        self.error = Some(format!("Could not connect: {error}").into());
+        cx.notify();
+        return;
+      }
+    };
+    let task = cx.spawn(async move |this, cx| {
+      while let Some(event) = events.next().await {
+        let picture = match event {
+          // Decoding is slow enough to keep off the interface thread; the decoder travels there and back.
+          ViewerEvent::Video(unit) => {
+            let (returned, decoded) = cx
+              .background_executor()
+              .spawn(async move {
+                let decoded = decoder.decode(&unit).map(|picture| picture.and_then(render_image));
+                (decoder, decoded)
+              })
+              .await;
+            decoder = returned;
+            Some(decoded)
+          }
+          other => {
+            if this.update(cx, |this, cx| this.viewer_event(other, cx)).is_err() {
+              break;
+            }
+            None
+          }
+        };
+        match picture {
+          Some(Ok(Some(image))) => {
+            if this.update(cx, |this, cx| this.show(image, cx)).is_err() {
+              break;
+            }
+          }
+          Some(Err(error)) => {
+            let _ = this.update(cx, |this, cx| this.end(error.into(), cx));
+            break;
+          }
+          _ => {}
+        }
+      }
+    });
+    self.viewing = Some(Viewing { name: peer.name.into(), stage: Stage::Connecting, image: None, _viewer: viewer, _events: task });
+    cx.notify();
+  }
+
+  /// Replace the picture and free the previous one's texture.
+  fn show(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
+    if let Some(viewing) = self.viewing.as_mut() {
+      if let Some(previous) = viewing.image.replace(image) {
+        cx.drop_image(previous, None);
+      }
+      cx.notify();
+    }
+  }
+
+  /// Say why the connection is over and remove the picture.
+  fn end(&mut self, reason: SharedString, cx: &mut Context<Self>) {
+    if let Some(viewing) = self.viewing.as_mut() {
+      viewing.stage = Stage::Ended(reason);
+      if let Some(image) = viewing.image.take() {
+        cx.drop_image(image, None);
+      }
+      cx.notify();
+    }
+  }
+
+  /// Follow the connection's progress.
+  fn viewer_event(&mut self, event: ViewerEvent, cx: &mut Context<Self>) {
+    let stage = match event {
+      ViewerEvent::Code { code, .. } => Stage::Waiting(code.into()),
+      ViewerEvent::Accepted => Stage::Watching,
+      ViewerEvent::Rejected => return self.end("The request was not allowed".into(), cx),
+      ViewerEvent::Closed(reason) => return self.end(reason.map_or("The other Mac ended the connection".into(), Into::into), cx),
+      ViewerEvent::Video(_) => return,
+    };
+    if let Some(viewing) = self.viewing.as_mut() {
+      viewing.stage = stage;
+      cx.notify();
+    }
+  }
+
+  /// Leave the other computer.
+  pub(crate) fn disconnect(&mut self, cx: &mut Context<Self>) {
+    if let Some(image) = self.viewing.take().and_then(|viewing| viewing.image) {
+      cx.drop_image(image, None);
+    }
+    cx.notify();
+  }
+
+  /// The other screen, or how far the connection got.
+  pub(crate) fn viewing_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    let Some(viewing) = &self.viewing else {
+      return div().into_any_element();
+    };
+    let message = |title: SharedString, description: SharedString| {
+      Empty::new()
+        .flex_1()
+        .header(EmptyHeader::new().title(EmptyTitle::new().child(title)).description(EmptyDescription::new().child(description)))
+        .into_any_element()
+    };
+    let content = match (&viewing.stage, &viewing.image) {
+      (Stage::Connecting, _) => message("Connecting…".into(), "".into()),
+      (Stage::Waiting(code), _) => message(code.clone(), "Waiting for the other Mac. Its owner should see the same code.".into()),
+      (Stage::Watching, None) => message("Waiting for the picture…".into(), "".into()),
+      (Stage::Watching, Some(image)) => {
+        // The image takes the space that is left and keeps its shape.
+        div().flex_1().min_h_0().child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+      }
+      (Stage::Ended(reason), _) => message("Disconnected".into(), reason.clone()),
+    };
+    div()
+      .flex_1()
+      .min_h_0()
+      .flex()
+      .flex_col()
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .justify_between()
+          .gap_3()
+          .px_3()
+          .py_2()
+          .border_b_1()
+          .border_color(cx.theme().border)
+          .child(viewing.name.clone())
+          .child(Button::new("disconnect").label("Close").on_click(cx.listener(|this, _, _, cx| this.disconnect(cx)))),
+      )
+      .child(content)
+      .into_any_element()
+  }
+}

@@ -2,7 +2,19 @@
 
 Screen sharing between two Macs on the same Wi-Fi network, written in Rust with [GPUI Kit](https://gpui-kit.com).
 
-**Status:** early development.
+**Status:** early development. Viewing works over the local network; there is no remote control or sound yet.
+
+## Use
+
+1. Open the app on both Macs, connected to the same Wi-Fi.
+2. On the Mac to be seen, switch **Share my screen** on.
+3. On the other Mac, press **View screen** next to its name.
+4. The first Mac shows a request with six digits. Press **Allow** if the other Mac shows the same digits.
+
+The first time, macOS asks for access to the local network and, on the shared Mac, for screen recording
+(System Settings → Privacy & Security → Screen & System Audio Recording; restart the app after allowing it).
+
+The connection is encrypted. See [docs/architecture.md](docs/architecture.md).
 
 ## Requirements
 
