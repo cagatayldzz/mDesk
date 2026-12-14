@@ -1,0 +1,9 @@
+# The one place the product's name is written. Rust code reads it through the `ws-product` crate; shell scripts read it with
+# `scripts/lib/product.sh`. Everything else (crates, types, files) is named without it, so renaming the product means editing this file.
+
+# The name people see: the app bundle, its executable, and the name shown to other computers on the network.
+name = "mDesk"
+# The prefix of the environment variables the app reads.
+env_prefix = "MDESK"
+# The macOS bundle identifier (the development build adds `.dev`).
+bundle_id = "com.cagatayldzz.mdesk"

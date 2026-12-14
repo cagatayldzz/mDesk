@@ -1,0 +1,12 @@
+{
+  "name": "workspace",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "bash scripts/build/app.sh --dev",
+    "build": "bash scripts/build/app.sh release --build",
+    "check": "bash scripts/build/app.sh --check",
+    "test": "cargo test --locked --workspace"
+  }
+}

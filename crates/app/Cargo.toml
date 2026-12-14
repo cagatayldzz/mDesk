@@ -1,0 +1,21 @@
+# Application: startup, window and key bindings
+
+[package]
+name = "ws-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Application: startup, window and key bindings"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+ws-ui.workspace = true
+gpui-kit-assets.workspace = true
+gpui-kit.workspace = true

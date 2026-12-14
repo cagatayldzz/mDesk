@@ -1,0 +1,45 @@
+# Define desktop Rust packages and shared build profiles.
+
+[workspace]
+resolver = "2"
+members = ["apps/*", "crates/*"]
+default-members = ["apps/mdesk-desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/cagatayldzz/mDesk"
+
+[workspace.dependencies]
+ws-product = { path = "crates/product" }
+ws-link = { path = "crates/link" }
+ws-capture = { path = "crates/capture" }
+ws-ui = { path = "crates/ui" }
+ws-app = { path = "crates/app" }
+gpui-kit = { version = "1.0.0", features = ["gpui-fast"] }
+gpui-kit-assets = "1.0.0"
+futures = "0.3.34"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+strip = "debuginfo"
+
+# Workspace crates keep line tables only, so the build folder stays small.
+[profile.dev]
+debug = "line-tables-only"
+codegen-units = 16
+
+# Dependencies (image encoding above all) are slow without optimization, so they are optimized in development builds too.
+[profile.dev.package."*"]
+debug = false
+opt-level = 3

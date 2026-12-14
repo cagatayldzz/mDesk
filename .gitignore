@@ -1,0 +1,5 @@
+# Ignore Cargo output and local app bundles.
+
+/target/
+/dist/
+.DS_Store

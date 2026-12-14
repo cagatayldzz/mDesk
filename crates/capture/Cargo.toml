@@ -1,0 +1,19 @@
+# Screen capture and frame encoding
+
+[package]
+name = "ws-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Screen capture and frame encoding"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+
