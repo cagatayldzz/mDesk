@@ -1,6 +1,9 @@
 //! Looking at another computer's screen.
 
-use crate::home::Home;
+use crate::{
+  browser::{Surface, Tab},
+  home::Home,
+};
 use futures::StreamExt as _;
 use gpui_kit::{
   component::{
@@ -24,9 +27,21 @@ enum Stage {
   Ended(SharedString),
 }
 
+/// Facts about the connection.
+impl Viewing {
+  /// The name of the other computer.
+  pub(crate) fn name(&self) -> &SharedString {
+    &self.name
+  }
+}
+
 /// A connection to another computer.
 pub(crate) struct Viewing {
   name: SharedString,
+  /// The tab that is showing.
+  pub(crate) tab: Tab,
+  /// The browser tabs beside the screen; they end with the connection.
+  pub(crate) surfaces: Vec<Surface>,
   stage: Stage,
   /// The newest picture.
   image: Option<Arc<RenderImage>>,
@@ -92,7 +107,15 @@ impl Home {
         }
       }
     });
-    self.viewing = Some(Viewing { name: peer.name.into(), stage: Stage::Connecting, image: None, _viewer: viewer, _events: task });
+    self.viewing = Some(Viewing {
+      name: peer.name.into(),
+      tab: Tab::Screen,
+      surfaces: Vec::new(),
+      stage: Stage::Connecting,
+      image: None,
+      _viewer: viewer,
+      _events: task,
+    });
     cx.notify();
   }
 
@@ -161,25 +184,23 @@ impl Home {
       }
       (Stage::Ended(reason), _) => message("Disconnected".into(), reason.clone()),
     };
-    div()
-      .flex_1()
-      .min_h_0()
+    // The strip holds the other screen and the browser tabs; closing the connection stays at its right.
+    let strip = div()
       .flex()
-      .flex_col()
-      .child(
-        div()
-          .flex()
-          .items_center()
-          .justify_between()
-          .gap_3()
-          .px_3()
-          .py_2()
-          .border_b_1()
-          .border_color(cx.theme().border)
-          .child(viewing.name.clone())
-          .child(Button::new("disconnect").label("Close").on_click(cx.listener(|this, _, _, cx| this.disconnect(cx)))),
-      )
-      .child(content)
-      .into_any_element()
+      .items_center()
+      .justify_between()
+      .gap_3()
+      .px_3()
+      .py_1p5()
+      .border_b_1()
+      .border_color(cx.theme().border)
+      .child(self.tab_strip(viewing, cx))
+      .child(Button::new("disconnect").label("Close").on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))));
+    // A browser tab replaces the screen; the connection carries on behind it.
+    let content = match viewing.tab {
+      Tab::Screen => content,
+      Tab::Browser(id) => self.browser_page(id, cx),
+    };
+    div().flex_1().min_h_0().flex().flex_col().child(strip).child(content).into_any_element()
   }
 }

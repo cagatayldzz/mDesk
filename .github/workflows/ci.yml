@@ -10,14 +10,32 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request makes the older run pointless. Pushes to main are all kept: cancelling one leaves its commit with a
+  # red cross ("cancelled") although nothing is wrong.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Debug information is not needed to check; leaving it out keeps the build and its cache small.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   check:
     name: Check
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
+      - name: Select Xcode 26
+        run: bash scripts/ci/select-xcode.sh
       # With no name, rustup installs what rust-toolchain.toml says.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Only main saves the cache, so that pull requests start from it without pushing it out. A run that fails after compiling still
+      # saves what it compiled, so the next attempt does not start from nothing.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-macos
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/build/app.sh --check

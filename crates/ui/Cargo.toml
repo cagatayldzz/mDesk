@@ -28,6 +28,7 @@ serde_json.workspace = true
 futures.workspace = true
 # The pixel container GPUI draws from.
 image = { version = "0.25", default-features = false }
+wry.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,7 +1,7 @@
 //! The Terminal tab: a shell on this Mac, or an SSH session to another Mac the person starts by hand.
 
 use crate::{
-  components::{card, heading, row},
+  components::{card, page_header, row, tab_chip},
   home::Home,
   theme::colors,
 };
@@ -13,8 +13,7 @@ use gpui_kit::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     input::{Input, InputState},
-    tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
   },
   *,
 };
@@ -37,17 +36,6 @@ pub(crate) enum Place {
   ThisMac,
   /// The SSH session to another Mac.
   Remote,
-}
-
-/// Facts about a place.
-impl Place {
-  /// Position in the selector.
-  fn index(self) -> usize {
-    match self {
-      Self::ThisMac => 0,
-      Self::Remote => 1,
-    }
-  }
 }
 
 /// A running session with what the view needs to draw it.
@@ -213,20 +201,44 @@ impl Home {
     }
   }
 
-  /// The Terminal tab.
+  /// The Terminal area: a strip of tabs over the screen of the chosen one, filling the window as in a code editor.
   pub(crate) fn terminal_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
     let palette = colors(cx);
     let place = self.terminals.place;
-    let selector = TabBar::new("terminal-places")
-      .segmented()
-      .small()
-      .selected_index(place.index())
-      .on_click(cx.listener(|this, index: &usize, _, cx| {
-        this.terminals.place = if *index == 0 { Place::ThisMac } else { Place::Remote };
-        cx.notify();
-      }))
-      .child(Tab::new().label("This Mac"))
-      .child(Tab::new().label("Another Mac"));
+    // One tab for each place. A running session shows its destination in its tab and a cross that ends it.
+    let tab = |place_of_tab: Place, icon: &'static str, idle: &'static str, cx: &mut Context<Self>| {
+      let running = match place_of_tab {
+        Place::ThisMac => self.terminals.local.as_ref(),
+        Place::Remote => self.terminals.remote.as_ref(),
+      };
+      let label = running.map(|running| running.session.destination().label()).unwrap_or_else(|| idle.to_owned());
+      let id = if place_of_tab == Place::ThisMac { "terminal-tab-local" } else { "terminal-tab-remote" };
+      tab_chip(id, icon, label, place == place_of_tab, &palette)
+        .on_click(cx.listener(move |this, _, _, cx| {
+          this.terminals.place = place_of_tab;
+          cx.notify();
+        }))
+        .when(running.is_some(), |chip| {
+          chip.child(
+            Button::new(if place_of_tab == Place::ThisMac { "terminal-close-local" } else { "terminal-close-remote" })
+              .ghost()
+              .xsmall()
+              .icon(Icon::empty().path("icons/x.svg"))
+              .tooltip(if place_of_tab == Place::Remote { "Disconnect" } else { "Close shell" })
+              .on_click(cx.listener(move |this, _, _, cx| this.close_terminal(place_of_tab, cx))),
+          )
+        })
+    };
+    let strip = h_flex()
+      .flex_none()
+      .h_10()
+      .px_2()
+      .gap_1()
+      .items_center()
+      .border_b_1()
+      .border_color(palette.border)
+      .child(tab(Place::ThisMac, "icons/square-terminal.svg", "This Mac", cx))
+      .child(tab(Place::Remote, "icons/network.svg", "Another Mac", cx));
     let body = match (self.terminals.shown(), place) {
       (Some(running), _) => self.terminal_view(place, running, window, cx),
       (None, Place::ThisMac) => Empty::new()
@@ -245,7 +257,7 @@ impl Home {
         .into_any_element(),
       (None, Place::Remote) => self.remote_form(cx),
     };
-    v_flex().flex_1().min_h_0().gap_3().p_3().child(h_flex().child(selector)).child(body).text_color(palette.text).into_any_element()
+    v_flex().flex_1().min_h_0().text_color(palette.text).child(strip).child(body).into_any_element()
   }
 
   /// The fields for an SSH session. Nothing is remembered or filled in.
@@ -253,17 +265,32 @@ impl Home {
     let palette = colors(cx);
     let connect =
       Button::new("connect-remote").label("Connect").primary().on_click(cx.listener(|this, _, window, cx| this.connect_remote(window, cx)));
-    v_flex()
-      .gap_3()
-      .child(heading("Another Mac", &palette))
-      .child(card(
-        &palette,
-        vec![
-          row("Account", "The user name on the other Mac", div().w_64().child(Input::new(&self.terminals.user)), &palette),
-          row("Address", "Remote Login must be on there", div().w_64().child(Input::new(&self.terminals.host)), &palette),
-          row("Login", "SSH asks for the password or key itself; nothing is stored", connect, &palette),
-        ],
-      ))
+    div()
+      .id("remote-form")
+      .flex_1()
+      .min_h_0()
+      .overflow_y_scroll()
+      .child(
+        v_flex()
+          .w_full()
+          .max_w(rems(48.))
+          .gap_4()
+          .px_8()
+          .py_6()
+          .child(page_header(
+            "Another Mac",
+            "Open a shell on a Mac you can sign in to. Standard SSH checks the other Mac's identity and asks for the password or key.",
+            &palette,
+          ))
+          .child(card(
+            &palette,
+            vec![
+              row("Account", "The user name on the other Mac", div().w_64().child(Input::new(&self.terminals.user)), &palette),
+              row("Address", "Remote Login must be on there", div().w_64().child(Input::new(&self.terminals.host)), &palette),
+              row("Login", "SSH asks for the password or key itself; nothing is stored", connect, &palette),
+            ],
+          )),
+      )
       .into_any_element()
   }
 
@@ -316,21 +343,10 @@ impl Home {
         })),
       )
     });
-    let label = running.session.destination().label();
     v_flex()
       .flex_1()
       .min_h_0()
-      .gap_2()
-      // The destination stays on screen as long as the session exists.
-      .child(
-        h_flex().items_center().justify_between().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(label))).child(
-          Button::new("close-terminal")
-            .label(if place == Place::Remote { "Disconnect" } else { "Close shell" })
-            .small()
-            .on_click(cx.listener(move |this, _, _, cx| this.close_terminal(place, cx))),
-        ),
-      )
-      .children(ended)
+      .children(ended.map(|banner| div().flex_none().px_3().py_2().border_b_1().border_color(palette.border).child(banner)))
       .child(
         div()
           .id("terminal-screen")
@@ -338,11 +354,8 @@ impl Home {
           .flex_1()
           .min_h_0()
           .overflow_hidden()
-          .rounded_md()
-          .border_1()
-          .border_color(palette.border)
           .bg(theme.background)
-          .p_1()
+          .p_2()
           .font_family(FONT)
           .text_size(font_size)
           .track_focus(&self.terminals.focus)

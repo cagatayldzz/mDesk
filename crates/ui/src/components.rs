@@ -83,3 +83,28 @@ pub(crate) fn card(palette: &Colors, rows: Vec<Div>) -> Div {
 pub(crate) fn heading(text: &'static str, palette: &Colors) -> Div {
   div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(palette.text_secondary).child(text)
 }
+
+/// One tab of a strip: a mark, a name and, for the caller to add, a close button. The chosen tab is filled; the others light up under
+/// the pointer.
+pub(crate) fn tab_chip(
+  id: impl Into<ElementId>,
+  icon: &'static str,
+  label: impl Into<SharedString>,
+  selected: bool,
+  palette: &Colors,
+) -> Stateful<Div> {
+  h_flex()
+    .id(id)
+    .gap_1p5()
+    .px_2()
+    .h_7()
+    .items_center()
+    .rounded_md()
+    .cursor_pointer()
+    .max_w_56()
+    .text_sm()
+    .when(selected, |chip| chip.bg(palette.chosen))
+    .when(!selected, |chip| chip.text_color(palette.text_secondary).hover(|chip| chip.bg(palette.hover)))
+    .child(Icon::empty().path(icon).size_4())
+    .child(div().truncate().child(label.into()))
+}

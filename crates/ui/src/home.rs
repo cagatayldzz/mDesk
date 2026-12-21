@@ -1,6 +1,7 @@
 //! The window: this Mac's sharing switch, the computers in sight and, while connected, the other screen.
 
 use crate::{
+  browser::Browsers,
   components::{card, heading, page_header, rail_tab, row},
   preferences::Preferences,
   settings::Page,
@@ -72,6 +73,8 @@ pub struct Home {
   pub(crate) update: AppUpdate,
   /// The running update check or download.
   pub(crate) _updating: Option<Task<()>>,
+  /// The browser tabs' plumbing.
+  pub(crate) browsers: Browsers,
   /// Follows the macOS appearance.
   _appearance: Subscription,
 }
@@ -86,6 +89,7 @@ impl Home {
     theme::apply(preferences.theme, window, cx);
     let appearance = cx.observe_window_appearance(window, |this, window, cx| theme::apply(this.preferences.theme, window, cx));
     let terminals = Terminals::new(window, cx);
+    let browsers = Browsers::new(window, cx);
     let mut home = Self {
       area: Area::ScreenSharing,
       terminals,
@@ -102,6 +106,7 @@ impl Home {
       settings: None,
       update: AppUpdate::Idle,
       _updating: None,
+      browsers,
       _appearance: appearance,
     };
     match Network::new().and_then(|network| network.browse().map(|events| (network, events))) {
@@ -234,7 +239,16 @@ impl Home {
       .child(div().flex_1())
       .child(rail_tab("rail-settings", "icons/settings.svg", "Settings (⌘,)", in_settings, &palette, {
         let this = cx.entity();
-        move |_, _, cx| this.update(cx, |this, cx| this.open_settings(Page::General, cx))
+        move |_, _, cx| {
+          this.update(cx, |this, cx| {
+            // The button opens Settings and, while they are open, leaves them again.
+            if in_settings {
+              this.close_settings(cx);
+            } else {
+              this.open_settings(Page::General, cx);
+            }
+          })
+        }
       }))
   }
 

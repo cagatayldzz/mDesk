@@ -193,29 +193,22 @@ impl Home {
       Page::General => self.general(cx),
       Page::About => self.about(cx),
     };
+    // The rail already leads out of Settings, so the menu holds only the pages.
     let menu = v_flex()
       .w_56()
       .flex_none()
       .gap_0p5()
-      .py_3()
-      .bg(palette.rail)
+      .py_4()
+      .bg(palette.surface_alt)
       .border_r_1()
       .border_color(palette.border)
-      .child(
-        div().px_2().pb_2().child(
-          Button::new("settings-back")
-            .ghost()
-            .small()
-            .icon(Icon::empty().path("icons/arrow-left.svg"))
-            .label("Back")
-            .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
-        ),
-      )
-      .child(div().px_4().pb_1().child(heading("SETTINGS", &palette)))
+      .child(div().px_4().pb_2().child(heading("SETTINGS", &palette)))
       .children(Page::ALL.map(|entry| self.settings_item(entry, page, cx)));
     let body = div().id("settings-body").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+      // A readable column: rows do not stretch across a wide window.
       v_flex()
         .w_full()
+        .max_w(rems(48.))
         .gap_4()
         .px_8()
         .py_6()

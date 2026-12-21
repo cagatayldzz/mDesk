@@ -38,9 +38,20 @@ jobs:
           for variable in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
             test -n "${!variable}" || { echo "Add the $variable Actions secret." >&2; exit 1; }
           done
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Select Xcode 26
+        run: bash scripts/ci/select-xcode.sh
+      # With no name, rustup installs what rust-toolchain.toml says.
+      - run: rustup toolchain install
+      # The cache is restored before the version is stamped: its key hashes Cargo.toml and Cargo.lock, which every release changes, so
+      # a restore after the stamp would never find the compiled dependencies. A build that fails after compiling (signing, packaging)
+      # still saves what it compiled, so that the next attempt starts from it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-macos
+          cache-on-failure: true
       - name: Require CI success for this commit
         env:
           EXPECTED_SHA: ${{ github.sha }}
@@ -52,8 +63,6 @@ jobs:
         run: bash scripts/release/release.sh prepare
       - name: Generate release notes
         run: bash scripts/release/release.sh notes
-      # With no name, rustup installs what rust-toolchain.toml says.
-      - run: rustup toolchain install
       - name: Build the application
         env:
           # Built into the app: an update must be signed by this team.

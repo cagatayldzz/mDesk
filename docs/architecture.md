@@ -42,9 +42,17 @@ the capture keeps only the newest surface and the encoder takes it once the prev
 
 ## Window areas
 
-The window has two tabs. Screen Sharing (the default) holds discovery, pairing approval, viewing and the sharing switch.
-Terminal holds shells. Switching tabs only changes what is drawn: it never starts or stops sharing or viewing, and the tab bar
-says while the screen is shared or another one is viewed.
+The window has a rail on the left with two areas. Screen Sharing (the default) holds discovery, pairing approval, viewing and the
+sharing switch. Terminal holds shells. Switching areas only changes what is drawn: it never starts or stops sharing or viewing, and
+the top band says while the screen is shared or another one is viewed.
+
+## Browser tabs
+
+While another screen is viewed, a tab strip over it holds that screen and any number of browser tabs; the `+` button adds one. A
+browser tab is a native web view (`wry`, WebKit) of this Mac, not of the other one: pages load here and nothing about them goes
+over the link. The view is created on the first address, only `http`, `https` and `about:blank` addresses are loaded, and it is
+placed over the page area from the paint pass and hidden whenever Settings, the Terminal or another tab covers it. Browser tabs end
+with the connection.
 
 ## Terminal sessions
 

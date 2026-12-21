@@ -38,3 +38,17 @@ fn the_terminal_tab_draws_without_a_session(cx: &mut TestAppContext) {
   });
   cx.run_until_parked();
 }
+
+/// Typed text becomes a web address, a search or nothing; schemes other than web pages are refused.
+#[test]
+fn the_address_bar_turns_text_into_a_safe_address() {
+  use ws_ui::normalize_address;
+  assert_eq!(normalize_address("https://example.com/a"), Some("https://example.com/a".into()));
+  assert_eq!(normalize_address("  example.com "), Some("https://example.com".into()));
+  assert_eq!(normalize_address("localhost:3000"), Some("https://localhost:3000".into()));
+  assert_eq!(normalize_address("rust lang"), Some("https://duckduckgo.com/?q=rust%20lang".into()));
+  assert_eq!(normalize_address(""), None);
+  assert_eq!(normalize_address("file:///etc/passwd"), None);
+  assert_eq!(normalize_address("javascript:alert(1)"), None);
+  assert_eq!(normalize_address("data:text/html,hi"), None);
+}

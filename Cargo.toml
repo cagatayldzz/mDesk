@@ -23,6 +23,8 @@ ws-app = { path = "crates/app" }
 gpui-kit = { version = "1.0.0", features = ["gpui-fast"] }
 gpui-kit-assets = "1.0.0"
 futures = "0.3.34"
+# Native web views for the browser surfaces.
+wry = "0.58.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -15,7 +15,7 @@ pub fn run() {
   if !cfg!(debug_assertions) {
     ws_updater::begin_launch();
   }
-  let app = gpui_kit::application().with_assets(gpui_kit_assets::Assets);
+  let app = gpui_kit::application().with_assets(gpui_kit_assets::AllAssets);
   app.run(|cx| {
     // The kit is initialized once, before any of its components exist.
     gpui_kit::init(cx);
