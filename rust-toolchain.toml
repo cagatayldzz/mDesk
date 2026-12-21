@@ -8,3 +8,5 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
+# The app is built for Apple Silicon Macs only.
+targets = ["aarch64-apple-darwin"]

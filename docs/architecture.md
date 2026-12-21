@@ -1,5 +1,9 @@
 # Architecture
 
+The app is for Macs only (Apple Silicon, macOS 15 or later). Capture uses ScreenCaptureKit, encoding uses the hardware encoder
+through VideoToolbox, discovery uses Bonjour, and the executable refuses to build for any other system. No part of the code or the
+scripts is written to be portable.
+
 ```
 apps/mdesk-desktop ──► app ──► ui ──► link      discovery, encrypted connection, wire protocol
                                   ├─► capture   screen capture, H.264 encoding and decoding (depends on link)

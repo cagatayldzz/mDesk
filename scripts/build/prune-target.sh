@@ -20,10 +20,9 @@ max_age_days="${3:-14}"
 [[ -d "$target" ]] || exit 0
 [[ "$keep" =~ ^[0-9]+$ && "$keep" -ge 1 ]] || { echo "keep must be a number of at least 1" >&2; exit 1; }
 
-# The modification time of a path in seconds, on Linux and on macOS. GNU `stat -c` goes first: on Linux `stat -f` is accepted too
-# (it describes the file system and exits successfully), so trying it first would return the wrong text there.
+# The modification time of a path in seconds (macOS `stat`).
 mtime() {
-  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+  stat -f %m "$1"
 }
 
 # Reads "group<TAB>time<TAB>path" lines and prints the paths that are not among the newest `keep` of their group and are older

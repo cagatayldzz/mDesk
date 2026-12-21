@@ -23,7 +23,9 @@ GitHub releases after verifying them; see [docs/releasing.md](docs/releasing.md)
 
 ## Requirements
 
-- macOS 15 or later
+The app is for Macs only. There is no Windows or Linux version, and none is planned.
+
+- A Mac with Apple Silicon, running macOS 15 or later (releases are built for Apple Silicon)
 - Xcode (the screen capture library is bridged through Swift)
 - The Rust toolchain named in `rust-toolchain.toml`, and [Bun](https://bun.sh) for the script shortcuts
 

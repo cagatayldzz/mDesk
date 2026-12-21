@@ -98,13 +98,9 @@ render_notes() {
   fi
 }
 
-# Emit only the digest on both Linux and macOS runners.
+# Emit only the digest.
 sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d ' ' -f 1
-  else
-    shasum -a 256 "$1" | cut -d ' ' -f 1
-  fi
+  shasum -a 256 "$1" | cut -d ' ' -f 1
 }
 
 # Replace the first `version = "…"` after a matching header line, or every package whose name matches, in place.

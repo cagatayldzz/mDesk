@@ -14,7 +14,7 @@ pub fn check_members(listing: &str, app: &str) -> Result<(), UpdateError> {
   for member in listing.lines().map(str::trim_end).filter(|member| !member.is_empty()) {
     any = true;
     let path = Path::new(member);
-    // `\` is a separator for some unzip tools and Windows; it has no place in a macOS bundle's member names.
+    // `\` is a separator for some unzip tools; it has no place in a macOS bundle's member names.
     let escapes =
       path.is_absolute() || member.contains('\\') || path.components().any(|part| matches!(part, Component::ParentDir | Component::Prefix(_)));
     if escapes {
