@@ -84,3 +84,15 @@ The terminal has no part in the wire protocol above.
 - Viewing only: no remote mouse or keyboard, no sound.
 - The main display only, scaled to at most 1920 pixels on the longest side.
 - Nothing is remembered between sessions: every connection is allowed by hand.
+
+## Session browser and chat
+
+Both Macs can open local browser tabs beside their screen-sharing controls.
+Each tab uses a web view on the Mac that opened it. Browser tabs and navigation
+are local to that workspace.
+
+An approved viewer can send plain-text chat to the sharing Mac. Chat uses tag 9
+on the existing encrypted connection and carries at most 2,048 UTF-8 bytes.
+Outgoing messages and the host receive channel are bounded. Each side keeps up
+to 100 recent messages in memory for the session. Update both Macs before
+using chat.

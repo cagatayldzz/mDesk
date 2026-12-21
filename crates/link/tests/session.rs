@@ -97,3 +97,31 @@ fn malformed_messages_are_refused() {
   assert!(Message::decode(&[1, 2, 3]).is_err());
   assert!(Message::decode(&[4, 0]).is_err());
 }
+
+/// Keep the screen connection open without producing pictures.
+struct IdleScreen;
+
+/// Retain the sink until the connection closes.
+impl ScreenSource for IdleScreen {
+  fn start(&self, sink: VideoSink) -> Result<Box<dyn Any>, String> {
+    Ok(Box::new(sink))
+  }
+}
+
+/// Chat reaches the sharing Mac only after the viewer is approved.
+#[test]
+fn approved_viewer_can_send_chat_to_the_host() {
+  let (mut host, mut events) = Host::start("Host", Arc::new(IdleScreen)).unwrap();
+  let mut chat = host.take_chat().unwrap();
+  let address = SocketAddr::from(([127, 0, 0, 1], host.port()));
+  let (viewer, mut viewer_events) = Viewer::connect("Viewer", vec![address]).unwrap();
+  let Some(HostEvent::Request { id, .. }) = block_on(events.next()) else { panic!("no request") };
+  assert!(viewer.send_chat("Too early".into()).is_err());
+  host.answer(id, true);
+  assert!(matches!(block_on(viewer_events.next()), Some(ViewerEvent::Code { .. })));
+  assert_eq!(block_on(viewer_events.next()), Some(ViewerEvent::Accepted));
+  assert!(viewer.send_chat("a".repeat(ws_link::MAX_CHAT + 1)).is_err());
+  viewer.send_chat("Merhaba 👋".into()).unwrap();
+  let message = block_on(chat.next()).unwrap();
+  assert_eq!((message.id, message.name.as_str(), message.text.as_str()), (id, "Viewer", "Merhaba 👋"));
+}

@@ -1,7 +1,7 @@
 //! The window: this Mac's sharing switch, the computers in sight and, while connected, the other screen.
 
 use crate::{
-  browser::Browsers,
+  browser::{Browsers, Workspace},
   components::{card, heading, page_header, rail_tab, row},
   preferences::Preferences,
   settings::Page,
@@ -82,6 +82,10 @@ pub struct Home {
   pub(crate) _rechecking: Option<Task<()>>,
   /// The browser tabs' plumbing.
   pub(crate) browsers: Browsers,
+  /// Browser tabs on the Mac that is sharing its screen.
+  pub(crate) local_browser: Workspace,
+  /// Retains the message composer and its Enter handler.
+  pub(crate) chat: crate::chat::Composer,
   /// Follows the macOS appearance.
   _appearance: Subscription,
 }
@@ -97,6 +101,7 @@ impl Home {
     let appearance = cx.observe_window_appearance(window, |this, window, cx| theme::apply(this.preferences.theme, window, cx));
     let terminals = Terminals::new(window, cx);
     let browsers = Browsers::new(window, cx);
+    let chat = crate::chat::Composer::new(window, cx);
     let mut home = Self {
       area: Area::ScreenSharing,
       terminals,
@@ -118,6 +123,8 @@ impl Home {
       _updating: None,
       _rechecking: None,
       browsers,
+      local_browser: Workspace::default(),
+      chat,
       _appearance: appearance,
     };
     match Network::new().and_then(|network| network.browse().map(|events| (network, events))) {
@@ -172,7 +179,7 @@ impl Home {
           .label("View screen")
           .primary()
           .small()
-          .on_click(cx.listener(move |this, _, _, cx| this.view(target.clone(), cx)));
+          .on_click(cx.listener(move |this, _, window, cx| this.view(target.clone(), window, cx)));
         row(peer.name.clone(), "Sharing its screen · you can look, not control", view, &palette)
       })
       .collect();
@@ -270,7 +277,7 @@ impl Home {
   }
 
   /// The page shown while not connected: a title, this Mac's switch and the computers in sight.
-  fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
+  pub(crate) fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
     let palette = colors(cx);
     let share = Switch::new("share")
       .checked(self.sharing.is_some() || matches!(self.access, Access::Checking))
@@ -402,6 +409,7 @@ impl Render for Home {
       (Some(page), _) => self.settings_page(page, cx),
       (None, Area::Terminal) => self.terminal_page(window, cx),
       (None, Area::ScreenSharing) if self.viewing.is_some() => self.viewing_page(cx),
+      (None, Area::ScreenSharing) if self.sharing.is_some() => self.sharing_page(cx),
       (None, Area::ScreenSharing) => self.start_page(cx),
     };
     div()
@@ -434,7 +442,14 @@ impl Render for Home {
                 })),
               )
             }))
-            .child(body),
+            .child(
+              h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(body))
+                .children((self.settings.is_none() && self.area == Area::ScreenSharing).then(|| self.chat_panel(cx)).flatten()),
+            ),
         ),
       )
   }

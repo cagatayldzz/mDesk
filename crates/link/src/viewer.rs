@@ -1,6 +1,9 @@
 //! The side that looks at another computer's screen.
 
-use crate::{protocol::Message, secure::establish_viewer};
+use crate::{
+  protocol::{Message, MAX_CHAT},
+  secure::{establish_viewer, Sender},
+};
 use futures::{channel::mpsc, executor::block_on, SinkExt as _};
 use std::{
   io,
@@ -36,6 +39,8 @@ pub enum ViewerEvent {
 struct Link {
   stream: Option<TcpStream>,
   cancelled: bool,
+  /// Queues messages only while the peer has approved the viewer.
+  chat: Option<std::sync::mpsc::SyncSender<String>>,
 }
 
 /// Lock the link, also after a panic elsewhere.
@@ -57,7 +62,9 @@ impl Viewer {
     let link = Arc::new(Mutex::new(Link::default()));
     let (name, shared) = (name.to_string(), link.clone());
     thread::Builder::new().name("viewer".into()).spawn(move || {
-      let end = match run(&name, &addresses, &shared, &mut events) {
+      let result = run(&name, &addresses, &shared, &mut events);
+      lock(&shared).chat = None;
+      let end = match result {
         Ok(()) => return,
         Err(error) => error,
       };
@@ -69,6 +76,19 @@ impl Viewer {
     })?;
     Ok((Self { link }, receiver))
   }
+
+  /// Queue a chat message without blocking the interface.
+  pub fn send_chat(&self, text: String) -> io::Result<()> {
+    if text.trim().is_empty() || text.len() > MAX_CHAT {
+      return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter a message within the size limit."));
+    }
+    let link = lock(&self.link);
+    let chat = link.chat.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+    chat.try_send(text).map_err(|error| match error {
+      std::sync::mpsc::TrySendError::Full(_) => io::Error::new(io::ErrorKind::WouldBlock, "Chat is busy. Try again."),
+      std::sync::mpsc::TrySendError::Disconnected(_) => io::ErrorKind::NotConnected.into(),
+    })
+  }
 }
 
 /// Disconnecting.
@@ -77,6 +97,7 @@ impl Drop for Viewer {
   fn drop(&mut self) {
     let mut link = lock(&self.link);
     link.cancelled = true;
+    link.chat = None;
     if let Some(stream) = &link.stream {
       let _ = stream.shutdown(Shutdown::Both);
     }
@@ -111,19 +132,43 @@ fn run(name: &str, addresses: &[SocketAddr], link: &Mutex<Link>, events: &mut mp
   let secure = establish_viewer(stream, name)?;
   timing.set_read_timeout(Some(SILENCE_TIMEOUT))?;
   let mut receiver = secure.receiver;
-  // The sending half stays open: the host takes its closing as the viewer leaving.
-  let _sender = secure.sender;
+  // The writer stays idle until approval and uses the same encrypted connection.
+  let mut sender = Some(secure.sender);
   // A full channel blocks here; a dropped receiver ends the loop.
   let mut emit = |event| block_on(events.send(event)).map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe));
   emit(ViewerEvent::Code { name: secure.peer_name, code: secure.code })?;
   loop {
     match receiver.receive()? {
-      Message::Accepted => emit(ViewerEvent::Accepted)?,
+      Message::Accepted => {
+        let writer = sender.take().ok_or(io::ErrorKind::InvalidData)?;
+        let mut state = lock(link);
+        if state.cancelled {
+          return Ok(());
+        }
+        state.chat = Some(chat_writer(writer, timing.try_clone()?)?);
+        drop(state);
+        emit(ViewerEvent::Accepted)?;
+      }
       Message::Video(picture) => emit(ViewerEvent::Video(picture))?,
       Message::Rejected => return emit(ViewerEvent::Rejected),
       Message::Unavailable(reason) => return emit(ViewerEvent::Closed(Some(reason))),
       Message::Ping => {}
-      Message::Commit(_) | Message::Challenge(_) | Message::Reveal(_) => return Err(io::ErrorKind::InvalidData.into()),
+      Message::Commit(_) | Message::Challenge(_) | Message::Reveal(_) | Message::Chat(_) => return Err(io::ErrorKind::InvalidData.into()),
     }
   }
+}
+
+/// Own the socket writer on a background thread and bound queued outgoing messages.
+fn chat_writer(mut writer: Sender, stream: TcpStream) -> io::Result<std::sync::mpsc::SyncSender<String>> {
+  let (outgoing, queued) = std::sync::mpsc::sync_channel(8);
+  thread::Builder::new().name("viewer-chat".into()).spawn(move || {
+    while let Ok(text) = queued.recv() {
+      // A partial write ends the connection, so another message cannot follow it.
+      if writer.send(&Message::Chat(text)).is_err() {
+        let _ = stream.shutdown(Shutdown::Both);
+        break;
+      }
+    }
+  })?;
+  Ok(outgoing)
 }

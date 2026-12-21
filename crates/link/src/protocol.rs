@@ -5,6 +5,9 @@ use std::io;
 /// The largest message either side accepts, so that a broken or hostile peer cannot make the app allocate without bound.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 
+/// Maximum UTF-8 bytes in one chat message.
+pub const MAX_CHAT: usize = 2048;
+
 /// Everything the two sides say to each other after the handshake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -24,6 +27,8 @@ pub enum Message {
   Video(Vec<u8>),
   /// Host to viewer: nothing to show right now, but the connection is alive.
   Ping,
+  /// Viewer to host after approval: a plain-text chat message.
+  Chat(String),
 }
 
 /// Conversion between messages and bytes.
@@ -39,6 +44,7 @@ impl Message {
       Self::Unavailable(reason) => (6, reason.as_bytes()),
       Self::Video(data) => (7, data),
       Self::Ping => (8, &[]),
+      Self::Chat(text) => (9, text.as_bytes()),
     };
     let mut bytes = Vec::with_capacity(payload.len() + 1);
     bytes.push(tag);
@@ -61,6 +67,7 @@ impl Message {
       6 => Ok(Self::Unavailable(String::from_utf8_lossy(payload).into_owned())),
       7 => Ok(Self::Video(payload.to_vec())),
       8 => empty(Self::Ping),
+      9 if !payload.is_empty() && payload.len() <= MAX_CHAT => String::from_utf8(payload.to_vec()).map(Self::Chat).map_err(|_| invalid()),
       _ => Err(invalid()),
     }
   }

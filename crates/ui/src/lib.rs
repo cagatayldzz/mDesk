@@ -1,6 +1,7 @@
 //! Interface views built with GPUI Kit.
 
 mod browser;
+mod chat;
 mod components;
 mod home;
 mod preferences;

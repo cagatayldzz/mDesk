@@ -1,7 +1,7 @@
 //! Looking at another computer's screen.
 
 use crate::{
-  browser::{Surface, Tab},
+  browser::{Tab, Workspace},
   home::Home,
 };
 use futures::StreamExt as _;
@@ -29,6 +29,11 @@ enum Stage {
 
 /// Facts about the connection.
 impl Viewing {
+  /// Chat is offered only once the host approves this connection.
+  pub(crate) fn approved(&self) -> bool {
+    matches!(self.stage, Stage::Watching)
+  }
+
   /// The name of the other computer.
   pub(crate) fn name(&self) -> &SharedString {
     &self.name
@@ -38,15 +43,15 @@ impl Viewing {
 /// A connection to another computer.
 pub(crate) struct Viewing {
   name: SharedString,
-  /// The tab that is showing.
-  pub(crate) tab: Tab,
   /// The browser tabs beside the screen; they end with the connection.
-  pub(crate) surfaces: Vec<Surface>,
+  pub(crate) browser: Workspace,
+  /// Messages queued in this approved session.
+  pub(crate) messages: crate::chat::History,
   stage: Stage,
   /// The newest picture.
   image: Option<Arc<RenderImage>>,
   /// Disconnects when dropped.
-  _viewer: Viewer,
+  pub(crate) viewer: Viewer,
   /// Follows what the host sends.
   _events: Task<()>,
 }
@@ -60,8 +65,9 @@ fn render_image(picture: Picture) -> Option<Arc<RenderImage>> {
 /// Viewing another screen.
 impl Home {
   /// Asks to see a computer's screen.
-  pub(crate) fn view(&mut self, peer: Peer, cx: &mut Context<Self>) {
+  pub(crate) fn view(&mut self, peer: Peer, window: &mut Window, cx: &mut Context<Self>) {
     self.disconnect(cx);
+    self.chat.clear(window, cx);
     let connected = Viewer::connect(&self.name, peer.addresses).map_err(|error| error.to_string());
     let (viewer, mut events, mut decoder) = match connected.and_then(|(viewer, events)| Ok((viewer, events, Decoder::new()?))) {
       Ok(parts) => parts,
@@ -109,11 +115,11 @@ impl Home {
     });
     self.viewing = Some(Viewing {
       name: peer.name.into(),
-      tab: Tab::Screen,
-      surfaces: Vec::new(),
+      browser: Workspace::default(),
+      messages: crate::chat::History::default(),
       stage: Stage::Connecting,
       image: None,
-      _viewer: viewer,
+      viewer,
       _events: task,
     });
     cx.notify();
@@ -204,10 +210,10 @@ impl Home {
       .py_1p5()
       .border_b_1()
       .border_color(cx.theme().border)
-      .child(self.tab_strip(viewing, cx))
+      .child(self.tab_strip(viewing.name().clone(), cx))
       .child(Button::new("disconnect").label("Close").on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))));
     // A browser tab replaces the screen; the connection carries on behind it.
-    let content = match viewing.tab {
+    let content = match viewing.browser.tab {
       Tab::Screen => content,
       Tab::Browser(id) => self.browser_page(id, cx),
     };

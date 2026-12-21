@@ -4,7 +4,6 @@ use crate::{
   components::{rail_tab, tab_chip},
   home::Home,
   theme::colors,
-  viewing::Viewing,
 };
 use futures::{channel::mpsc, StreamExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,6 +30,19 @@ pub(crate) enum Tab {
   Screen,
   /// A browser surface, by its id.
   Browser(u64),
+}
+
+/// Tabs that belong to one local screen-sharing workspace.
+pub(crate) struct Workspace {
+  pub(crate) tab: Tab,
+  surfaces: Vec<Surface>,
+}
+
+/// Starting on the screen tab.
+impl Default for Workspace {
+  fn default() -> Self {
+    Self { tab: Tab::Screen, surfaces: Vec::new() }
+  }
 }
 
 /// What a web view reports back to the window.
@@ -132,8 +144,18 @@ impl Browsers {
   }
 }
 
-/// The browser tabs of a viewing session.
+/// Local browser tabs on either side of a screen-sharing session.
 impl Home {
+  /// Select the local browser workspace for the current role.
+  fn browser_workspace(&self) -> &Workspace {
+    self.viewing.as_ref().map_or(&self.local_browser, |viewing| &viewing.browser)
+  }
+
+  /// Modify the active workspace without mixing tabs from different roles.
+  fn browser_workspace_mut(&mut self) -> &mut Workspace {
+    self.viewing.as_mut().map_or(&mut self.local_browser, |viewing| &mut viewing.browser)
+  }
+
   /// Opens an empty browser tab and puts the cursor in its address bar.
   pub(crate) fn add_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let id = self.browsers.next_id;
@@ -144,11 +166,9 @@ impl Home {
         this.open_address(id, &text, window, cx);
       }
     });
-    let Some(viewing) = self.viewing.as_mut() else {
-      return;
-    };
     self.browsers.next_id += 1;
     address.update(cx, |input, cx| input.focus(window, cx));
+    let viewing = self.browser_workspace_mut();
     viewing.surfaces.push(Surface {
       id,
       title: "New tab".into(),
@@ -164,13 +184,12 @@ impl Home {
 
   /// Closes a browser tab; its native view goes with it.
   pub(crate) fn close_browser(&mut self, id: u64, cx: &mut Context<Self>) {
-    if let Some(viewing) = self.viewing.as_mut() {
-      viewing.surfaces.retain(|surface| surface.id != id);
-      if viewing.tab == Tab::Browser(id) {
-        viewing.tab = Tab::Screen;
-      }
-      cx.notify();
+    let viewing = self.browser_workspace_mut();
+    viewing.surfaces.retain(|surface| surface.id != id);
+    if viewing.tab == Tab::Browser(id) {
+      viewing.tab = Tab::Screen;
     }
+    cx.notify();
   }
 
   /// Goes to what was typed. The first address creates the native view.
@@ -181,7 +200,7 @@ impl Home {
       return;
     };
     let events = self.browsers.events.clone();
-    let Some(surface) = self.viewing.as_mut().and_then(|viewing| viewing.surfaces.iter_mut().find(|surface| surface.id == id)) else {
+    let Some(surface) = self.browser_workspace_mut().surfaces.iter_mut().find(|surface| surface.id == id) else {
       return;
     };
     // A page that is already open is steered; no second view is made.
@@ -217,17 +236,16 @@ impl Home {
 
   /// Applies what a page reported to its tab.
   fn web_event(&mut self, event: WebEvent, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(viewing) = self.viewing.as_mut() else {
-      return;
-    };
+    // Hidden tabs can still finish loading. Route their events by stable identity.
+    let mut surfaces = self.local_browser.surfaces.iter_mut().chain(self.viewing.iter_mut().flat_map(|viewing| &mut viewing.browser.surfaces));
     match event {
       WebEvent::Title(id, title) => {
-        if let Some(surface) = viewing.surfaces.iter_mut().find(|surface| surface.id == id) {
+        if let Some(surface) = surfaces.find(|surface| surface.id == id) {
           surface.title = if title.is_empty() { "New tab".into() } else { title.into() };
         }
       }
       WebEvent::Address(id, address) => {
-        if let Some(surface) = viewing.surfaces.iter().find(|surface| surface.id == id) {
+        if let Some(surface) = surfaces.find(|surface| surface.id == id) {
           // The bar follows the page, unless the person is typing in it.
           let input = surface.address.clone();
           if !input.read(cx).focus_handle(cx).is_focused(window) && allowed(&address) && address != "about:blank" {
@@ -241,12 +259,11 @@ impl Home {
 
   /// Shows the native view of the tab that is on screen and hides all others, such as while Settings or the Terminal covers the window.
   pub(crate) fn sync_web_views(&self) {
-    let Some(viewing) = &self.viewing else {
-      return;
-    };
+    let active = self.browser_workspace();
     let showing = self.settings.is_none() && self.area == crate::home::Area::ScreenSharing;
-    for surface in &viewing.surfaces {
-      let visible = showing && viewing.tab == Tab::Browser(surface.id);
+    // Native views from the inactive role must also be hidden.
+    for surface in self.local_browser.surfaces.iter().chain(self.viewing.iter().flat_map(|viewing| &viewing.browser.surfaces)) {
+      let visible = showing && (self.viewing.is_some() || self.sharing.is_some()) && active.tab == Tab::Browser(surface.id);
       if let Some(view) = surface.view.as_ref().filter(|_| surface.shown.get() != visible) {
         let _ = view.set_visible(visible);
         surface.shown.set(visible);
@@ -255,29 +272,24 @@ impl Home {
   }
 
   /// The tab strip of a viewing session: the other screen, the browser tabs and the button that adds one.
-  pub(crate) fn tab_strip(&self, viewing: &Viewing, cx: &mut Context<Self>) -> impl IntoElement {
+  pub(crate) fn tab_strip(&self, name: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = colors(cx);
+    let viewing = self.browser_workspace();
     let chip = |id: SharedString, icon: &'static str, label: SharedString, selected: bool| tab_chip(id, icon, label, selected, &palette);
     h_flex()
       .flex_1()
       .min_w_0()
       .gap_1()
       .items_center()
-      .child(chip("tab-screen".into(), "icons/monitor.svg", viewing.name().clone(), viewing.tab == Tab::Screen).on_click(cx.listener(
-        |this, _, _, cx| {
-          if let Some(viewing) = this.viewing.as_mut() {
-            viewing.tab = Tab::Screen;
-          }
-          cx.notify();
-        },
-      )))
+      .child(chip("tab-screen".into(), "icons/monitor.svg", name, viewing.tab == Tab::Screen).on_click(cx.listener(|this, _, _, cx| {
+        this.browser_workspace_mut().tab = Tab::Screen;
+        cx.notify();
+      })))
       .children(viewing.surfaces.iter().map(|surface| {
         let id = surface.id;
         chip(format!("tab-browser-{id}").into(), "icons/globe.svg", surface.title.clone(), viewing.tab == Tab::Browser(id))
           .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(viewing) = this.viewing.as_mut() {
-              viewing.tab = Tab::Browser(id);
-            }
+            this.browser_workspace_mut().tab = Tab::Browser(id);
             cx.notify();
           }))
           .child(
@@ -299,10 +311,20 @@ impl Home {
       ))
   }
 
+  /// The host can browse locally while keeping sharing controls on the screen tab.
+  pub(crate) fn sharing_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    let content = match self.local_browser.tab {
+      Tab::Screen => self.start_page(cx),
+      Tab::Browser(id) => self.browser_page(id, cx),
+    };
+    let strip = h_flex().flex_none().px_3().py_1p5().border_b_1().border_color(colors(cx).border).child(self.tab_strip("This screen".into(), cx));
+    v_flex().flex_1().min_h_0().child(strip).child(content).into_any_element()
+  }
+
   /// The page of a browser tab: the toolbar and, under it, the area the native view is kept over.
   pub(crate) fn browser_page(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
     let palette = colors(cx);
-    let Some(surface) = self.viewing.as_ref().and_then(|viewing| viewing.surfaces.iter().find(|surface| surface.id == id)) else {
+    let Some(surface) = self.browser_workspace().surfaces.iter().find(|surface| surface.id == id) else {
       return div().into_any_element();
     };
     // Back, forward and reload are scripts of the page's own history.

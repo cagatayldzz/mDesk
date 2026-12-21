@@ -4,7 +4,7 @@ use crate::{
   protocol::Message,
   secure::{establish_host, Sender},
 };
-use futures::channel::mpsc;
+use futures::{channel::mpsc, executor::block_on, SinkExt as _};
 use std::{
   any::Any,
   collections::HashMap,
@@ -62,6 +62,14 @@ pub enum HostEvent {
   Failed(String),
 }
 
+/// A message from an approved viewer, tied to that viewer's session.
+#[derive(Debug)]
+pub struct ChatEvent {
+  pub id: u64,
+  pub name: String,
+  pub text: String,
+}
+
 /// What the host keeps about a connection.
 struct Session {
   /// Closing this ends the connection from outside its thread.
@@ -76,6 +84,7 @@ struct Shared {
   source: Arc<dyn ScreenSource>,
   sessions: Mutex<HashMap<u64, Session>>,
   events: mpsc::UnboundedSender<HostEvent>,
+  chat: mpsc::Sender<ChatEvent>,
   stopped: AtomicBool,
   next: AtomicU64,
 }
@@ -92,6 +101,7 @@ impl Shared {
 pub struct Host {
   port: u16,
   shared: Arc<Shared>,
+  incoming_chat: Option<mpsc::Receiver<ChatEvent>>,
 }
 
 /// Control of the host.
@@ -103,17 +113,24 @@ impl Host {
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let (events, receiver) = mpsc::unbounded();
+    let (chat, incoming_chat) = mpsc::channel(16);
     let shared = Arc::new(Shared {
       name: name.to_string(),
       source,
       sessions: Mutex::default(),
       events,
+      chat,
       stopped: AtomicBool::new(false),
       next: AtomicU64::new(1),
     });
     let accepting = shared.clone();
     thread::Builder::new().name("host-accept".into()).spawn(move || accept(listener, accepting))?;
-    Ok((Self { port, shared }, receiver))
+    Ok((Self { port, shared, incoming_chat: Some(incoming_chat) }, receiver))
+  }
+
+  /// Take the bounded stream of chat messages for this host.
+  pub fn take_chat(&mut self) -> Option<mpsc::Receiver<ChatEvent>> {
+    self.incoming_chat.take()
   }
 
   /// The port viewers connect to.
@@ -188,20 +205,32 @@ fn serve(id: u64, stream: TcpStream, answered: &std_mpsc::Receiver<bool>, shared
   let control = stream.try_clone()?;
   let secure = establish_host(stream, &shared.name)?;
   let (mut sender, mut receiver) = (secure.sender, secure.receiver);
-  // A viewer says nothing after the handshake, so whatever the read returns means the connection is over.
+  // The reader also detects departures while the host is waiting for approval.
   control.set_read_timeout(None)?;
   let gone = Arc::new(AtomicBool::new(false));
   let closed = gone.clone();
   let reader = control.try_clone()?;
+  let approved = Arc::new(AtomicBool::new(false));
+  let can_chat = approved.clone();
+  let mut chat = shared.chat.clone();
+  let name = secure.peer_name.clone();
   thread::Builder::new().name("host-watch".into()).spawn(move || {
-    let _ = receiver.receive();
+    while let Ok(Message::Chat(text)) = receiver.receive() {
+      // Never forward messages from an unapproved socket. A slow interface applies backpressure.
+      if !can_chat.load(Ordering::Acquire) || text.trim().is_empty() {
+        break;
+      }
+      if block_on(chat.send(ChatEvent { id, name: name.clone(), text })).is_err() {
+        break;
+      }
+    }
     closed.store(true, Ordering::SeqCst);
     let _ = reader.shutdown(Shutdown::Both);
   })?;
   let over = || gone.load(Ordering::SeqCst) || shared.stopped.load(Ordering::SeqCst);
   let _ = shared.events.unbounded_send(HostEvent::Request { id, name: secure.peer_name.clone(), code: secure.code });
 
-  let result = stream_screen(id, &secure.peer_name, &mut sender, answered, shared, &over);
+  let result = stream_screen(id, &secure.peer_name, &mut sender, answered, shared, &over, &approved);
   // Closing also ends the watching thread.
   let _ = control.shutdown(Shutdown::Both);
   result
@@ -215,6 +244,7 @@ fn stream_screen(
   answered: &std_mpsc::Receiver<bool>,
   shared: &Shared,
   over: &dyn Fn() -> bool,
+  approved: &AtomicBool,
 ) -> io::Result<()> {
   let asked = Instant::now();
   let mut pinged = Instant::now();
@@ -236,6 +266,8 @@ fn stream_screen(
   if !allowed {
     return sender.send(&Message::Rejected);
   }
+  // Authorize incoming chat before notifying the viewer it can send.
+  approved.store(true, Ordering::Release);
   sender.send(&Message::Accepted)?;
   let (sink, pictures) = std_mpsc::sync_channel(1);
   // Capture starts only here, after the person allowed this viewer.

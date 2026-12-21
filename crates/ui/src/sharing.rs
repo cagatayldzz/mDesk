@@ -42,6 +42,10 @@ pub(crate) struct Sharing {
   watching: BTreeMap<u64, SharedString>,
   /// Follows what happens at the host.
   _events: Task<()>,
+  /// Follows messages from approved viewers.
+  _chat: Task<()>,
+  /// Recent messages received during this sharing session.
+  pub(crate) messages: crate::chat::History,
 }
 
 /// Facts about the sharing.
@@ -59,6 +63,7 @@ impl Home {
   pub(crate) fn set_sharing(&mut self, share: bool, cx: &mut Context<Self>) {
     if !share {
       self.sharing = None;
+      self.local_browser = Default::default();
       self._access_check = None;
       self.access = Access::Unknown;
       cx.notify();
@@ -97,7 +102,7 @@ impl Home {
   fn start_sharing(&mut self, cx: &mut Context<Self>) -> Result<Sharing, String> {
     let network = self.network.as_ref().ok_or("Network discovery is not running")?;
     let failed = |error: std::io::Error| format!("Could not share the screen: {error}");
-    let (host, mut events) = Host::start(&self.name, Arc::new(MainDisplay)).map_err(failed)?;
+    let (mut host, mut events) = Host::start(&self.name, Arc::new(MainDisplay)).map_err(failed)?;
     let advertisement = network.advertise(&self.name, host.port()).map_err(failed)?;
     let task = cx.spawn(async move |this, cx| {
       while let Some(event) = events.next().await {
@@ -106,7 +111,31 @@ impl Home {
         }
       }
     });
-    Ok(Sharing { advertisement, host, requests: BTreeMap::new(), watching: BTreeMap::new(), _events: task })
+    let mut incoming = host.take_chat().ok_or("Could not start session chat")?;
+    let chat = cx.spawn(async move |this, cx| {
+      while let Some(message) = incoming.next().await {
+        if this
+          .update(cx, |this, cx| {
+            if let Some(sharing) = this.sharing.as_mut() {
+              sharing.messages.push(message.name.into(), message.text.into());
+              cx.notify();
+            }
+          })
+          .is_err()
+        {
+          break;
+        }
+      }
+    });
+    Ok(Sharing {
+      advertisement,
+      host,
+      requests: BTreeMap::new(),
+      watching: BTreeMap::new(),
+      _events: task,
+      _chat: chat,
+      messages: Default::default(),
+    })
   }
 
   /// Keep the lists of requests and watchers current.
