@@ -181,8 +181,16 @@ impl Home {
       }
       (Stage::Watching, None) => message("Waiting for the picture…".into(), "Approved. The first picture arrives in a second or two.".into()),
       (Stage::Watching, Some(image)) => {
-        // The image takes the space that is left and keeps its shape.
-        div().flex_1().min_h_0().child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+        // The frame takes the space that is left. Its height comes from the flex layout and is not a definite size, so a
+        // percentage-sized child would grow to the picture's own size and spill out. The picture is therefore pinned to
+        // the frame's edges, which makes it fit the frame while keeping its shape.
+        div()
+          .flex_1()
+          .min_h_0()
+          .relative()
+          .overflow_hidden()
+          .child(img(image.clone()).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain))
+          .into_any_element()
       }
       (Stage::Ended(reason), _) => message("Disconnected".into(), format!("{reason}. Choose “View screen” on the start page to try again.").into()),
     };
