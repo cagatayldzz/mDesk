@@ -70,20 +70,27 @@ fn remote_destinations_are_checked() {
 }
 
 /// A failed connection ends the session instead of falling back to a local shell.
+///
+/// The host is a name under `.invalid`, which can never resolve (RFC 6761), so SSH fails at once on every machine. A loopback
+/// address would not do: a computer with Remote Login switched on, such as a CI runner, accepts the connection and waits for a
+/// password for ever.
 #[test]
 fn an_unreachable_remote_never_starts_a_local_shell() {
-  let destination = Destination::remote("nobody", "127.0.0.1").unwrap();
+  let destination = Destination::remote("nobody", "unreachable.invalid").unwrap();
   let (session, mut events) = Session::start(destination, SIZE).unwrap();
-  let code = block_on(async {
-    while let Some(event) = events.next().await {
+  // Poll with a limit, so that a session that never ends fails the test instead of hanging it.
+  let deadline = Instant::now() + Duration::from_secs(30);
+  let mut ended = None;
+  while Instant::now() < deadline && ended.is_none() {
+    while let Ok(event) = events.try_recv() {
       if let SessionEvent::Ended(code) = event {
-        return code;
+        ended = Some(code);
       }
     }
-    None
-  });
+    std::thread::sleep(Duration::from_millis(50));
+  }
   // Whatever the other end says, SSH itself ended; it is never a local prompt.
-  assert!(code.is_some());
+  assert!(ended.is_some(), "The session did not end:\n{}", session.screen().text());
   assert!(!session.screen().text().contains("echo"));
 }
 
