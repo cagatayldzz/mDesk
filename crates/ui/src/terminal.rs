@@ -70,6 +70,11 @@ pub(crate) struct Terminals {
 
 /// Creating the tab's state.
 impl Terminals {
+  /// Whether a shell or an SSH session is running.
+  pub(crate) fn has_session(&self) -> bool {
+    self.local.as_ref().is_some_and(|running| running.ended.is_none()) || self.remote.as_ref().is_some_and(|running| running.ended.is_none())
+  }
+
   /// Empty fields and no sessions: nothing starts until the person asks.
   pub(crate) fn new(window: &mut Window, cx: &mut Context<Home>) -> Self {
     Self {

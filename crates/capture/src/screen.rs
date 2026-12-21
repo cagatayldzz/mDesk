@@ -120,6 +120,18 @@ fn own_applications(applications: &[SCRunningApplication]) -> Vec<&SCRunningAppl
     .collect()
 }
 
+/// Whether macOS lets this app see the screen. It only lists the displays and captures nothing, but it is what makes macOS ask the
+/// person the first time. The answer can take as long as the person does, so it belongs on a background thread. The message says
+/// what to do about a refusal.
+pub fn screen_access() -> Result<(), String> {
+  let failed = |error: String| format!("Could not reach the screen: {error}. {PERMISSION_HINT}.");
+  let content = SCShareableContent::get().map_err(|error| failed(error.to_string()))?;
+  if content.displays().is_empty() {
+    return Err(failed("there is no display".into()));
+  }
+  Ok(())
+}
+
 /// The main display of this Mac.
 pub struct MainDisplay;
 

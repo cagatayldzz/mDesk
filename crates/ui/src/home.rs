@@ -5,7 +5,7 @@ use crate::{
   components::{card, heading, page_header, rail_tab, row},
   preferences::Preferences,
   settings::Page,
-  sharing::Sharing,
+  sharing::{Access, Sharing},
   terminal::Terminals,
   theme::{self, colors},
   updates::{AppUpdate, UPDATES_ENABLED},
@@ -16,7 +16,6 @@ use futures::StreamExt as _;
 use gpui_kit::{
   component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     switch::Switch,
     v_flex, ActiveTheme as _, Sizable as _, TitleBar,
@@ -53,6 +52,10 @@ pub struct Home {
   pub(crate) network: Option<Network>,
   /// The computers that share their screen, by service name.
   peers: BTreeMap<String, Peer>,
+  /// What macOS said about seeing the screen, when sharing was last switched on.
+  pub(crate) access: Access,
+  /// The running permission question.
+  pub(crate) _access_check: Option<Task<()>>,
   /// Present while this screen is shared.
   pub(crate) sharing: Option<Sharing>,
   /// Present while connected to another computer.
@@ -71,8 +74,12 @@ pub struct Home {
   pub(crate) settings: Option<Page>,
   /// Where the app's own update is.
   pub(crate) update: AppUpdate,
+  /// When the last check finished.
+  pub(crate) update_checked: Option<std::time::SystemTime>,
   /// The running update check or download.
   pub(crate) _updating: Option<Task<()>>,
+  /// Asks again every few hours while the app is open.
+  pub(crate) _rechecking: Option<Task<()>>,
   /// The browser tabs' plumbing.
   pub(crate) browsers: Browsers,
   /// Follows the macOS appearance.
@@ -96,6 +103,8 @@ impl Home {
       name: name.into(),
       network: None,
       peers: BTreeMap::new(),
+      access: Access::Unknown,
+      _access_check: None,
       sharing: None,
       viewing: None,
       error: None,
@@ -105,7 +114,9 @@ impl Home {
       preferences,
       settings: None,
       update: AppUpdate::Idle,
+      update_checked: None,
       _updating: None,
+      _rechecking: None,
       browsers,
       _appearance: appearance,
     };
@@ -132,8 +143,15 @@ impl Home {
     if home.preferences.share_on_launch {
       home.set_sharing(true, cx);
     }
-    if UPDATES_ENABLED && home.preferences.check_updates {
-      home.check_update(cx);
+    if UPDATES_ENABLED {
+      // The installer undid an update that did not start: the person is told once, at the next launch.
+      if let Some(version) = ws_updater::failed_version(&ws_updater::launch_marker()) {
+        home.error = Some(format!("Version {version} did not start, so the previous version was put back. It will not be offered again.").into());
+      }
+      if home.preferences.check_updates {
+        home.check_update(cx);
+      }
+      home.watch_for_updates(cx);
     }
     home
   }
@@ -143,14 +161,7 @@ impl Home {
     let own = self.sharing.as_ref().map(Sharing::id);
     let peers: Vec<&Peer> = self.peers.values().filter(|peer| Some(peer.id.as_str()) != own).collect();
     if peers.is_empty() {
-      return Empty::new()
-        .flex_1()
-        .header(
-          EmptyHeader::new()
-            .title(EmptyTitle::new().child("No other Mac is sharing"))
-            .description(EmptyDescription::new().child("Open the app on the other Mac, on the same Wi-Fi, and switch sharing on there.")),
-        )
-        .into_any_element();
+      return self.connection_guide(cx);
     }
     let palette = colors(cx);
     let rows = peers
@@ -162,17 +173,108 @@ impl Home {
           .primary()
           .small()
           .on_click(cx.listener(move |this, _, _, cx| this.view(target.clone(), cx)));
-        row(peer.name.clone(), "Sharing its screen", view, &palette)
+        row(peer.name.clone(), "Sharing its screen · you can look, not control", view, &palette)
       })
       .collect();
     card(&palette, rows).into_any_element()
   }
 
+  /// What to do when no other Mac shows up: the steps, in the order that usually fixes it, each with its button.
+  fn connection_guide(&self, cx: &mut Context<Self>) -> AnyElement {
+    let palette = colors(cx);
+    let releases = ws_updater::repository_slug().map(|slug| format!("https://github.com/{slug}/releases/latest"));
+    let install = match releases {
+      Some(address) => {
+        Button::new("guide-install").label("Open downloads").small().outline().on_click(move |_, _, cx| cx.open_url(&address)).into_any_element()
+      }
+      None => div().into_any_element(),
+    };
+    let network = Button::new("guide-network")
+      .label("Local Network settings")
+      .small()
+      .outline()
+      .on_click(|_, _, cx| cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"));
+    let note = |text: &'static str| div().text_sm().text_color(palette.text_secondary).child(text);
+    v_flex()
+      .w_full()
+      .gap_3()
+      .child(card(
+        &palette,
+        vec![
+          row("1. Install on the other Mac", "Download the app there and open it. Both Macs need the same version or newer.", install, &palette),
+          row(
+            "2. Join the same network",
+            "Both Macs must be on the same Wi-Fi or network. A guest network or VPN can hide them from each other.",
+            note("Wi-Fi").into_any_element(),
+            &palette,
+          ),
+          row(
+            "3. Switch sharing on there",
+            "On the other Mac, turn on “Screen sharing”. This Mac then lists it here.",
+            note("Other Mac").into_any_element(),
+            &palette,
+          ),
+          row(
+            "4. Allow the local network",
+            "If macOS never asked, or you said no, allow the app under Privacy & Security → Local Network, then reopen it.",
+            network,
+            &palette,
+          ),
+        ],
+      ))
+      .child(note("This list updates by itself. It looks for Macs all the time while the app is open."))
+      .into_any_element()
+  }
+
+  /// The permission and the state of sharing as one line under this Mac's name.
+  fn sharing_status(&self) -> SharedString {
+    match (&self.access, &self.sharing) {
+      (Access::Checking, _) => "Asking macOS for screen recording permission…".into(),
+      (_, Some(_)) => format!("Visible to other Macs as “{}”. Each viewer needs your approval.", self.name).into(),
+      (Access::Blocked(_), None) => "Not shared: macOS did not allow screen recording".into(),
+      _ => "Screen sharing is off".into(),
+    }
+  }
+
+  /// Shown when macOS refused the screen: what happened and the way to fix it.
+  fn access_blocked(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    let Access::Blocked(reason) = &self.access else {
+      return None;
+    };
+    let palette = colors(cx);
+    let open = Button::new("open-screen-recording")
+      .label("Open System Settings")
+      .small()
+      .primary()
+      .on_click(|_, _, cx| cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"));
+    let again = Button::new("retry-access").label("Try again").small().outline().on_click(cx.listener(|this, _, _, cx| this.set_sharing(true, cx)));
+    Some(
+      v_flex()
+        .w_full()
+        .gap_2()
+        .p_4()
+        .rounded_md()
+        .border_1()
+        .border_color(palette.danger)
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.danger).child("This Mac cannot share its screen yet"))
+        .child(div().text_sm().text_color(palette.text_secondary).child(reason.clone()))
+        .child(
+          div()
+            .text_sm()
+            .text_color(palette.text_secondary)
+            .child("After allowing it, quit and reopen the app: macOS only applies the permission to a new launch."),
+        )
+        .child(h_flex().gap_2().child(open).child(again))
+        .into_any_element(),
+    )
+  }
+
   /// The page shown while not connected: a title, this Mac's switch and the computers in sight.
   fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
     let palette = colors(cx);
-    let share = Switch::new("share").checked(self.sharing.is_some()).on_click(cx.listener(|this, share: &bool, _, cx| this.set_sharing(*share, cx)));
-    let status = if self.sharing.is_some() { "Other Macs can ask to see this screen" } else { "Screen sharing is off" };
+    let share = Switch::new("share")
+      .checked(self.sharing.is_some() || matches!(self.access, Access::Checking))
+      .on_click(cx.listener(|this, share: &bool, _, cx| this.set_sharing(*share, cx)));
     // The page scrolls as a whole, so a long list of computers never pushes the heading away.
     div()
       .id("screen-sharing-page")
@@ -181,13 +283,19 @@ impl Home {
       .overflow_y_scroll()
       .child(
         v_flex()
-          .size_full()
+          .w_full()
+          .max_w(rems(48.))
           .gap_4()
           .px_8()
           .py_6()
-          .child(page_header("Screen Sharing", "Share this Mac's screen, or look at the screen of another Mac on the same Wi-Fi.", &palette))
+          .child(page_header(
+            "Screen Sharing",
+            "Show this Mac's screen to another Mac, or look at the screen of a Mac nearby. Viewing is look-only: nobody can control the other Mac.",
+            &palette,
+          ))
           .child(heading("This Mac", &palette))
-          .child(card(&palette, vec![row(self.name.clone(), status, share, &palette)]))
+          .child(card(&palette, vec![row(self.name.clone(), self.sharing_status(), share, &palette)]))
+          .children(self.access_blocked(cx))
           .child(heading("Nearby Macs", &palette))
           .child(self.computers(cx)),
       )

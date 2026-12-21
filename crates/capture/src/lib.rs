@@ -6,4 +6,4 @@ mod screen;
 
 pub use decoder::{Decoder, Picture};
 pub use encoder::Encoder;
-pub use screen::MainDisplay;
+pub use screen::{screen_access, MainDisplay};

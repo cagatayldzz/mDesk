@@ -175,14 +175,16 @@ impl Home {
         .into_any_element()
     };
     let content = match (&viewing.stage, &viewing.image) {
-      (Stage::Connecting, _) => message("Connecting…".into(), "".into()),
-      (Stage::Waiting(code), _) => message(code.clone(), "Waiting for the other Mac. Its owner should see the same code.".into()),
-      (Stage::Watching, None) => message("Waiting for the picture…".into(), "".into()),
+      (Stage::Connecting, _) => message("Connecting…".into(), "Reaching the other Mac. This takes a moment.".into()),
+      (Stage::Waiting(code), _) => {
+        message(code.clone(), "Waiting for approval. On the other Mac, compare this code with the one shown there and choose Allow.".into())
+      }
+      (Stage::Watching, None) => message("Waiting for the picture…".into(), "Approved. The first picture arrives in a second or two.".into()),
       (Stage::Watching, Some(image)) => {
         // The image takes the space that is left and keeps its shape.
         div().flex_1().min_h_0().child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element()
       }
-      (Stage::Ended(reason), _) => message("Disconnected".into(), reason.clone()),
+      (Stage::Ended(reason), _) => message("Disconnected".into(), format!("{reason}. Choose “View screen” on the start page to try again.").into()),
     };
     // The strip holds the other screen and the browser tabs; closing the connection stays at its right.
     let strip = div()

@@ -13,6 +13,18 @@ use std::{collections::BTreeMap, sync::Arc};
 use ws_capture::MainDisplay;
 use ws_link::{Advertisement, Host, HostEvent};
 
+/// Whether macOS lets the app see the screen, found out when sharing is switched on.
+pub(crate) enum Access {
+  /// Not asked yet.
+  Unknown,
+  /// macOS may be asking the person right now.
+  Checking,
+  /// Sharing was started after this answer.
+  Allowed,
+  /// Refused, with what to do about it.
+  Blocked(SharedString),
+}
+
 /// Someone who asked to see the screen.
 struct Request {
   name: SharedString,
@@ -42,20 +54,43 @@ impl Sharing {
 
 /// Sharing this screen.
 impl Home {
-  /// Switches sharing on or off.
+  /// Switches sharing on or off. Switching on first asks macOS whether the screen may be seen, so that the person learns about a
+  /// refusal now and not when the first viewer is already waiting.
   pub(crate) fn set_sharing(&mut self, share: bool, cx: &mut Context<Self>) {
     if !share {
       self.sharing = None;
-    } else if self.sharing.is_none() {
-      match self.start_sharing(cx) {
-        Ok(sharing) => {
-          self.sharing = Some(sharing);
-          self.error = None;
-        }
-        Err(error) => self.error = Some(error.into()),
-      }
+      self._access_check = None;
+      self.access = Access::Unknown;
+      cx.notify();
+      return;
     }
+    if self.sharing.is_some() || matches!(self.access, Access::Checking) {
+      return;
+    }
+    self.access = Access::Checking;
+    self.error = None;
     cx.notify();
+    // The answer can wait for the person, so it is asked on a thread of its own.
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+      let _ = sender.send(ws_capture::screen_access());
+    });
+    self._access_check = Some(cx.spawn(async move |this, cx| {
+      let Ok(answer) = receiver.await else { return };
+      let _ = this.update(cx, |this, cx| {
+        match answer {
+          Ok(()) => {
+            this.access = Access::Allowed;
+            match this.start_sharing(cx) {
+              Ok(sharing) => this.sharing = Some(sharing),
+              Err(error) => this.error = Some(error.into()),
+            }
+          }
+          Err(reason) => this.access = Access::Blocked(reason.into()),
+        }
+        cx.notify();
+      });
+    }));
   }
 
   /// Listen for viewers and announce it on the network.

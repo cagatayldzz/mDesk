@@ -1,19 +1,23 @@
 //! The app's own updates: looking for a release, downloading it and restarting into it, and the panel that shows it.
 
-use crate::home::Home;
-use futures::channel::oneshot;
+use crate::{home::Home, theme::colors};
+use futures::{channel::mpsc, StreamExt as _};
 use gpui_kit::{
   component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Sizable as _,
   },
   *,
 };
-use std::thread;
-use ws_updater::{Release, Staged};
+use std::{
+  thread,
+  time::{Duration, SystemTime},
+};
+use ws_updater::{Release, Stage, Staged};
 
 /// The version of the running application.
 pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,39 +25,100 @@ pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Development builds never check for or install published releases.
 pub(crate) const UPDATES_ENABLED: bool = !cfg!(debug_assertions);
 
+/// How often a running app asks GitHub again, so that a release published while the app stays open is found without a restart.
+const RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How tall the release notes get before they scroll.
+const NOTES_MAX_HEIGHT: Pixels = px(160.);
+
 /// Where the update is.
 pub(crate) enum AppUpdate {
   Idle,
   Checking,
   UpToDate,
   Available(Release),
-  /// Downloading and verifying.
-  Working(Release),
+  /// Downloading and verifying, with the step it is at.
+  Working(Release, Stage),
   /// Verified; restarting installs it.
   Ready(Release, Staged),
   /// What went wrong, and the release to try again with.
   Failed(SharedString, Option<Release>),
 }
 
-/// Network and disk work gets its own thread, so that a slow download never holds up other background work.
-fn in_background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
-  let (sender, receiver) = oneshot::channel();
+/// What a background update task reports.
+enum Message<T> {
+  /// A step of preparing the update.
+  Stage(Stage),
+  /// The result; the last message.
+  Done(T),
+}
+
+/// Network and disk work gets its own thread, so that a slow download never holds up other background work. Steps and the result come
+/// back through one channel, in order.
+fn in_background<T: Send + 'static>(work: impl FnOnce(&dyn Fn(Stage)) -> T + Send + 'static) -> mpsc::UnboundedReceiver<Message<T>> {
+  let (sender, receiver) = mpsc::unbounded();
   thread::spawn(move || {
-    let _ = sender.send(work());
+    let stages = sender.clone();
+    let result = work(&|stage| {
+      let _ = stages.unbounded_send(Message::Stage(stage));
+    });
+    let _ = sender.unbounded_send(Message::Done(result));
   });
   receiver
 }
 
+/// `just now`, `5 minutes ago` or `3 hours ago`, for the time of the last check.
+fn ago(time: SystemTime) -> String {
+  let seconds = time.elapsed().map_or(0, |elapsed| elapsed.as_secs());
+  match seconds {
+    0..=59 => "just now".to_string(),
+    60..=3599 => format!("{} minutes ago", seconds / 60),
+    _ => format!("{} hours ago", seconds / 3600),
+  }
+}
+
 /// Updating the app.
 impl Home {
-  /// Looks for a newer release.
+  /// What restarting costs right now: shells end and sharing stops. The person is told before choosing it.
+  fn restart_warning(&self) -> &'static str {
+    if self.sharing.is_some() || self.viewing.is_some() || self.terminals.has_session() {
+      "Restarting installs it and ends the open shells, sharing and connections."
+    } else {
+      "Restarting installs it."
+    }
+  }
+
+  /// Looks for a newer release, on the person's request: the result is shown whatever it is.
   pub(crate) fn check_update(&mut self, cx: &mut Context<Self>) {
-    if !UPDATES_ENABLED || matches!(self.update, AppUpdate::Checking | AppUpdate::Working(_) | AppUpdate::Ready(..)) {
+    self.look_for_update(false, cx);
+  }
+
+  /// Looks again every few hours while the app is open, when the person allows checks. A check that fails is not shown: nobody asked.
+  pub(crate) fn watch_for_updates(&mut self, cx: &mut Context<Self>) {
+    if !UPDATES_ENABLED {
       return;
     }
-    self.update = AppUpdate::Checking;
+    self._rechecking = Some(cx.spawn(async move |this, cx| loop {
+      cx.background_executor().timer(RECHECK_EVERY).await;
+      let alive = this.update(cx, |this, cx| {
+        if this.preferences.check_updates {
+          this.look_for_update(true, cx);
+        }
+      });
+      if alive.is_err() {
+        break;
+      }
+    }));
+  }
+
+  /// The check itself. A quiet one leaves the state as it was when the lookup fails.
+  fn look_for_update(&mut self, quiet: bool, cx: &mut Context<Self>) {
+    if !UPDATES_ENABLED || matches!(self.update, AppUpdate::Checking | AppUpdate::Working(..) | AppUpdate::Ready(..)) {
+      return;
+    }
+    let before = std::mem::replace(&mut self.update, AppUpdate::Checking);
     cx.notify();
-    let found = in_background(|| {
+    let mut found = in_background(|_| {
       // Leftovers of downloads that were never installed hold a whole copy of the app each.
       if let Ok(app) = ws_updater::current_app_bundle() {
         ws_updater::remove_stale_staging(&app, ws_updater::STALE_AFTER);
@@ -63,15 +128,21 @@ impl Home {
       ws_updater::check(APP_VERSION).map(|found| found.filter(|release| failed.as_deref() != Some(release.version.as_str())))
     });
     self._updating = Some(cx.spawn(async move |this, cx| {
-      let Ok(found) = found.await else { return };
-      let _ = this.update(cx, |this, cx| {
-        this.update = match found {
-          Ok(Some(release)) => AppUpdate::Available(release),
-          Ok(None) => AppUpdate::UpToDate,
-          Err(error) => AppUpdate::Failed(error.to_string().into(), None),
-        };
-        cx.notify();
-      });
+      while let Some(message) = found.next().await {
+        let Message::Done(found) = message else { continue };
+        let _ = this.update(cx, |this, cx| {
+          this.update_checked = Some(SystemTime::now());
+          this.update = match found {
+            Ok(Some(release)) => AppUpdate::Available(release),
+            Ok(None) => AppUpdate::UpToDate,
+            // The earlier answer still stands when nobody was waiting for this one.
+            Err(_) if quiet => before,
+            Err(error) => AppUpdate::Failed(error.to_string().into(), None),
+          };
+          cx.notify();
+        });
+        break;
+      }
     }));
   }
 
@@ -89,19 +160,24 @@ impl Home {
         return;
       }
     };
-    self.update = AppUpdate::Working(release.clone());
+    self.update = AppUpdate::Working(release.clone(), Stage::Downloading);
     cx.notify();
     let wanted = release.clone();
-    let prepared = in_background(move || ws_updater::prepare(&wanted, &current, |_| {}));
+    let mut prepared = in_background(move |report| ws_updater::prepare(&wanted, &current, report));
     self._updating = Some(cx.spawn(async move |this, cx| {
-      let Ok(prepared) = prepared.await else { return };
-      let _ = this.update(cx, |this, cx| {
-        this.update = match prepared {
-          Ok(staged) => AppUpdate::Ready(release, staged),
-          Err(error) => AppUpdate::Failed(error.to_string().into(), Some(release)),
-        };
-        cx.notify();
-      });
+      while let Some(message) = prepared.next().await {
+        let alive = this.update(cx, |this, cx| {
+          match message {
+            Message::Stage(stage) => this.update = AppUpdate::Working(release.clone(), stage),
+            Message::Done(Ok(staged)) => this.update = AppUpdate::Ready(release.clone(), staged),
+            Message::Done(Err(error)) => this.update = AppUpdate::Failed(error.to_string().into(), Some(release.clone())),
+          }
+          cx.notify();
+        });
+        if alive.is_err() {
+          break;
+        }
+      }
     }));
   }
 
@@ -127,6 +203,7 @@ impl Home {
 
   /// The state of the update with what can be done about it.
   pub(crate) fn update_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    let palette = colors(cx);
     let muted = cx.theme().muted_foreground;
     let caption = |text: String| Label::new(text).text_sm().text_color(muted);
     let title = |text: String| Label::new(text).font_weight(FontWeight::SEMIBOLD);
@@ -147,28 +224,50 @@ impl Home {
       AppUpdate::Checking => line().child(Spinner::new().small()).child("Checking for updates…").into_any_element(),
       AppUpdate::UpToDate => line()
         .child(title(format!("{} is up to date", ws_product::NAME)))
-        .child(caption(format!("Version {APP_VERSION}.")))
+        .child(caption(match self.update_checked {
+          Some(time) => format!("Version {APP_VERSION}, checked {}.", ago(time)),
+          None => format!("Version {APP_VERSION}."),
+        }))
         .child(check("check-update", "Check again", cx))
         .into_any_element(),
       AppUpdate::Available(release) => {
         let notes = release.plain_notes();
+        let page = release.page_url.clone();
         v_flex()
           .gap_2()
           .child(
             line()
               .child(title(format!("{} {} is available", ws_product::NAME, release.version)))
               .child(caption(format!("You have {APP_VERSION}.")))
+              .children(
+                (!page.is_empty())
+                  .then(|| Button::new("release-page").ghost().small().label("View on GitHub").on_click(move |_, _, cx| cx.open_url(&page))),
+              )
               .child(download("Download & Install", cx)),
           )
-          .children((!notes.is_empty()).then(|| Label::new(notes).text_sm()))
+          // Long notes scroll inside their own box instead of pushing the page down.
+          .children((!notes.is_empty()).then(|| {
+            v_flex()
+              .id("release-notes")
+              .max_h(NOTES_MAX_HEIGHT)
+              .overflow_y_scrollbar()
+              .p_2()
+              .rounded_md()
+              .bg(palette.surface_alt)
+              .child(Label::new(notes).text_sm())
+          }))
           .into_any_element()
       }
-      AppUpdate::Working(release) => {
-        line().child(Spinner::new().small()).child(format!("Downloading and verifying {} {}…", ws_product::NAME, release.version)).into_any_element()
-      }
+      AppUpdate::Working(release, stage) => line()
+        .child(Spinner::new().small())
+        .child(match stage {
+          Stage::Downloading => format!("Downloading {} {}…", ws_product::NAME, release.version),
+          Stage::Verifying => "Verifying the download…".to_string(),
+        })
+        .into_any_element(),
       AppUpdate::Ready(release, _) => line()
         .child(title(format!("{} {} is ready", ws_product::NAME, release.version)))
-        .child(caption("Verified: checksum, code signature and developer. Restarting installs it.".into()))
+        .child(caption(format!("Verified: checksum, code signature and developer. {}", self.restart_warning())))
         .child(
           Button::new("restart-update")
             .label("Restart to Update")

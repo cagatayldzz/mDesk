@@ -46,6 +46,13 @@ The window has a rail on the left with two areas. Screen Sharing (the default) h
 sharing switch. Terminal holds shells. Switching areas only changes what is drawn: it never starts or stops sharing or viewing, and
 the top band says while the screen is shared or another one is viewed.
 
+## First run on two Macs
+
+Turning sharing on first asks macOS whether the app may see the screen (`ws_capture::screen_access`, which lists displays and
+captures nothing). A refusal keeps sharing off and shows the way to System Settings; macOS applies a new permission only to a new
+launch, which the page says. Finding other Macs needs the Local Network permission, so the empty list explains the four usual
+causes (not installed or open there, different network, sharing off there, Local Network refused) with a button for each.
+
 ## Browser tabs
 
 While another screen is viewed, a tab strip over it holds that screen and any number of browser tabs; the `+` button adds one. A
