@@ -6,6 +6,13 @@ Push to `main`, wait for CI to pass, then run `bash scripts/release/release.sh`.
 the version from the commit titles (Conventional Commits), builds the app, signs and notarizes it and publishes a GitHub release
 with the archive and `SHA256SUMS.txt`.
 
+The workflow runs in four jobs. **Free runners** cancels the queued and running CI runs of other commits, so that the build does
+not wait for a macOS runner behind them. **Prepare** (Linux, starts at once) checks the secrets, requires CI to have passed for
+this commit, chooses the version, stamps the build inputs and writes the notes. **Build and notarize** (the only job on macOS)
+restores the Rust cache, builds, signs, notarizes and packages the app. **Verify and publish** (Linux) checks the archive against
+the recorded checksum and creates the release. The Retry workflow runs a job again, up to three times, when GitHub had no hosted
+macOS runner to give it; a real failure or a run you cancelled is left alone.
+
 The repository needs these Actions secrets: `APPLE_CERTIFICATE_BASE64` (a Developer ID Application certificate as base64 of the
 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`.
 

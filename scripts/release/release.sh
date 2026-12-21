@@ -3,7 +3,9 @@
 #   scripts/release/release.sh            request a release: dispatches the Release workflow for the default branch
 #   scripts/release/release.sh prepare    (CI) choose the next version from commits and stamp the build inputs
 #   scripts/release/release.sh notes      (CI) write dist/RELEASE_NOTES.md from commit titles
+#   scripts/release/release.sh priority   (CI) cancel the runs of other commits, so the release does not wait for a runner behind them
 #   scripts/release/release.sh gate       (CI) require that the CI workflow succeeded for this very commit
+#   scripts/release/release.sh retry      (CI) run a workflow's failed jobs again when GitHub never gave them a runner
 #   scripts/release/release.sh package    (CI) archive the notarized app as dist/<name>-<tag>-macos-arm64.zip with its checksum
 #   scripts/release/release.sh publish    (CI) publish the release; safe to run again after a failure
 #
@@ -12,9 +14,11 @@
 
 set -euo pipefail
 
-usage="Usage: scripts/release/release.sh [gate|prepare|notes|package|publish]"
+usage="Usage: scripts/release/release.sh [priority|gate|retry|prepare|notes|package|publish]"
 # The workflows that must have succeeded on a commit before it can be released.
 required_workflows=("ci.yml")
+# The workflows that give up their runners to a release.
+yielding_workflows=("ci.yml")
 # The product's name, from product.toml.
 product_name="$("$(dirname "${BASH_SOURCE[0]}")/../lib/product.sh" name)"
 slug="$("$(dirname "${BASH_SOURCE[0]}")/../lib/product.sh" slug)"
@@ -142,6 +146,48 @@ stamp_version() {
 }
 
 # Commands.
+
+# Cancel the queued and running runs of other commits, so that a release is not left waiting for a hosted macOS runner behind them.
+priority() {
+  require_ci
+  local repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}" sha="${EXPECTED_SHA:?EXPECTED_SHA is required}"
+  local workflow status id head
+  for workflow in "${yielding_workflows[@]}"; do
+    for status in queued pending waiting in_progress; do
+      while read -r id head; do
+        [[ -n "$id" && "$head" != "$sha" ]] || continue
+        if gh run cancel "$id" --repo "$repository"; then
+          echo "Cancelled run $id of $workflow."
+        fi
+      done < <(gh api "repos/$repository/actions/workflows/$workflow/runs?status=$status&per_page=100" \
+        --jq '.workflow_runs[] | "\(.id) \(.head_sha)"' || true)
+    done
+  done
+}
+
+# Run the failed jobs of one attempt again, but only when every one of them is a job that GitHub never gave a runner (hosted macOS
+# runners are short at times). Such a job has no steps and says so in an annotation; a real failure or a cancel by hand does not.
+retry() {
+  require_ci
+  local repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}" run="${RUN_ID:?RUN_ID is required}"
+  local attempt="${RUN_ATTEMPT:?RUN_ATTEMPT is required}" jobs id steps annotations
+  jobs="$(gh api "repos/$repository/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
+    --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id) \(.steps | length)"')" ||
+    fail "Could not read the jobs of run $run."
+  if [[ -z "$jobs" ]]; then
+    echo "No job to run again."
+    return
+  fi
+  while read -r id steps; do
+    annotations="$(gh api "repos/$repository/check-runs/$id/annotations" --jq '.[].message')" || fail "Could not read job $id."
+    if [[ "$steps" != 0 || "$annotations" != *"was not acquired by Runner"* ]]; then
+      echo "Job $id did not fail for lack of a runner; the run is left as it is."
+      return
+    fi
+  done <<<"$jobs"
+  gh run rerun "$run" --failed --repo "$repository" || fail "Could not run the jobs of run $run again."
+  echo "Run $run is running again."
+}
 
 # Require a successful run of every required workflow for the commit that is about to be released, not for an earlier one.
 gate() {
@@ -280,7 +326,9 @@ main() {
   [[ $# -le 1 ]] || fail "$usage"
   case "${1:-}" in
     "") request_release ;;
+    priority) priority ;;
     gate) gate ;;
+    retry) retry ;;
     prepare) prepare ;;
     notes) notes ;;
     package) package ;;

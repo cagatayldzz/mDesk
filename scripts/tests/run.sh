@@ -36,4 +36,13 @@ grep -q '<key>CFBundleShortVersionString</key><string>9.8.7</string>' "$work/app
 expect "$(asset_name v1.2.3)" "$product_name-v1.2.3-macos-arm64.zip"
 notes="$(printf 'abcdef0123\tfeat: a\n' | render_notes owner/project v1.0.0 "")"
 [[ "$notes" == *"## New Features"* ]] || fail "Release notes lost a section."
+# The release workflow keeps its guarantees: only the build job takes a macOS runner and sees the signing secrets besides the
+# check that they exist, and publishing needs no secret at all.
+release_yml="$(cat "$project_dir/.github/workflows/release.yml")"
+build_job="$(sed -n '/^  build:$/,/^  publish:$/p' <<<"$release_yml")"
+publish_job="$(sed -n '/^  publish:$/,$p' <<<"$release_yml")"
+[[ "$(grep -c 'runs-on: macos' <<<"$release_yml")" == 1 && "$build_job" == *"runs-on: macos-15"* ]] || fail "Only the build job may use a macOS runner."
+[[ "$publish_job" != *"secrets."* ]] || fail "Publishing must not read secrets."
+[[ "$release_yml" == *"release.sh priority"* ]] || fail "The release must free runners from other commits."
+[[ "$release_yml" != *"@3d3c42e"* ]] || fail "Actions are named by their major version, not by a hash."
 echo "Release helpers pass."
