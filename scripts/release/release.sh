@@ -200,6 +200,14 @@ gate() {
   done
 }
 
+# Say what the workflow's token may do, when GitHub refuses it: a refusal says only "not accessible by integration", and this tells
+# whether the token can read the repository and the releases, and what it may write.
+token_report() {
+  echo "What the token may do in $1:" >&2
+  gh api "repos/$1" --jq '"  repository permissions: \(.permissions)"' >&2 || echo "  could not read the repository" >&2
+  gh api "repos/$1/releases?per_page=1" --jq '"  releases readable: \(length) shown"' >&2 || echo "  could not read the releases" >&2
+}
+
 # Publish the release from dist/. Nothing is visible to users until the last step, and every step can be repeated: a draft left by
 # an earlier attempt is replaced, a tag already on the right commit is kept, and a tag pushed by a failed attempt is taken back.
 publish() {
@@ -221,7 +229,10 @@ publish() {
     cd dist
     gh release create "$tag" "$archive" SHA256SUMS.txt \
       --repo "$repository" --target "$sha" --title "$product_name ${tag#v}" --notes-file RELEASE_NOTES.md --draft
-  ) || fail "Could not upload $tag. Run the publish job again."
+  ) || {
+    token_report "$repository"
+    fail "Could not upload $tag. Run the publish job again."
+  }
   # The tag is created with git: the release API was refused with a 403 when it had to create it.
   if [[ -z "$remote" ]]; then
     git tag -f "$tag" "$sha" && git push origin "refs/tags/$tag" || fail "Could not push the tag $tag. Run the publish job again."
