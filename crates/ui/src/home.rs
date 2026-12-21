@@ -1,7 +1,7 @@
 //! The window: this Mac's sharing switch, the computers in sight and, while connected, the other screen.
 
 use crate::{
-  components::{card, heading, row},
+  components::{card, heading, page_header, rail_tab, row},
   preferences::Preferences,
   settings::Page,
   sharing::Sharing,
@@ -18,13 +18,18 @@ use gpui_kit::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     switch::Switch,
-    tab::{Tab, TabBar},
-    ActiveTheme as _, Icon, Sizable as _, TitleBar,
+    v_flex, ActiveTheme as _, Sizable as _, TitleBar,
   },
   *,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 use ws_link::{Network, Peer, PeerEvent};
+
+/// Height of the top band: the window buttons and the notes beside them.
+pub const TOOLBAR_HEIGHT: Pixels = px(48.);
+
+/// The space the band leaves at its left for the window buttons; what is placed in the band starts after it.
+const TITLE_BAR_INSET: Pixels = px(96.);
 
 /// The two areas of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,21 +163,29 @@ impl Home {
     card(&palette, rows).into_any_element()
   }
 
-  /// The page shown while not connected.
+  /// The page shown while not connected: a title, this Mac's switch and the computers in sight.
   fn start_page(&self, cx: &mut Context<Self>) -> AnyElement {
     let palette = colors(cx);
     let share = Switch::new("share").checked(self.sharing.is_some()).on_click(cx.listener(|this, share: &bool, _, cx| this.set_sharing(*share, cx)));
     let status = if self.sharing.is_some() { "Other Macs can ask to see this screen" } else { "Screen sharing is off" };
+    // The page scrolls as a whole, so a long list of computers never pushes the heading away.
     div()
+      .id("screen-sharing-page")
       .flex_1()
-      .flex()
-      .flex_col()
-      .gap_3()
-      .p_5()
-      .child(heading("This Mac", &palette))
-      .child(card(&palette, vec![row(self.name.clone(), status, share, &palette)]))
-      .child(heading("Nearby Macs", &palette))
-      .child(self.computers(cx))
+      .min_h_0()
+      .overflow_y_scroll()
+      .child(
+        v_flex()
+          .size_full()
+          .gap_4()
+          .px_8()
+          .py_6()
+          .child(page_header("Screen Sharing", "Share this Mac's screen, or look at the screen of another Mac on the same Wi-Fi.", &palette))
+          .child(heading("This Mac", &palette))
+          .child(card(&palette, vec![row(self.name.clone(), status, share, &palette)]))
+          .child(heading("Nearby Macs", &palette))
+          .child(self.computers(cx)),
+      )
       .into_any_element()
   }
 
@@ -182,38 +195,57 @@ impl Home {
     cx.notify();
   }
 
-  /// The tabs, with a note that stays visible while the screen is shared or another screen is viewed.
-  fn area_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+  /// The rail on the left: the two areas at the top, Settings at the bottom. Choosing an area leaves Settings but never starts or stops
+  /// a sharing or viewing session.
+  fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
     let palette = colors(cx);
-    let selected = match self.area {
-      Area::ScreenSharing => 0,
-      Area::Terminal => 1,
-    };
-    // Sharing and viewing go on while the Terminal tab is open, so the person is told here.
-    let activity = match (&self.sharing, &self.viewing) {
+    let in_settings = self.settings.is_some();
+    let area = self.area;
+    v_flex()
+      .h_full()
+      .flex_none()
+      .w(rems(3.5))
+      .items_center()
+      .py_2()
+      .gap_2()
+      .bg(palette.surface_alt)
+      .border_r_1()
+      .border_color(palette.border)
+      .child(rail_tab("rail-screen-sharing", "icons/monitor.svg", "Screen Sharing", !in_settings && area == Area::ScreenSharing, &palette, {
+        let this = cx.entity();
+        move |_, _, cx| {
+          this.update(cx, |this, cx| {
+            this.settings = None;
+            this.area = Area::ScreenSharing;
+            cx.notify();
+          })
+        }
+      }))
+      .child(rail_tab("rail-terminal", "icons/square-terminal.svg", "Terminal", !in_settings && area == Area::Terminal, &palette, {
+        let this = cx.entity();
+        move |_, _, cx| {
+          this.update(cx, |this, cx| {
+            this.settings = None;
+            this.area = Area::Terminal;
+            cx.notify();
+          })
+        }
+      }))
+      .child(div().flex_1())
+      .child(rail_tab("rail-settings", "icons/settings.svg", "Settings (⌘,)", in_settings, &palette, {
+        let this = cx.entity();
+        move |_, _, cx| this.update(cx, |this, cx| this.open_settings(Page::General, cx))
+      }))
+  }
+
+  /// A note that stays visible while the screen is shared or another screen is viewed, whichever area is open.
+  fn activity_note(&self) -> Option<&'static str> {
+    match (&self.sharing, &self.viewing) {
       (Some(_), Some(_)) => Some("Sharing this screen · viewing another"),
       (Some(_), None) => Some("Sharing this screen"),
       (None, Some(_)) => Some("Viewing another screen"),
       (None, None) => None,
-    };
-    h_flex()
-      .items_center()
-      .justify_between()
-      .gap_3()
-      .px_3()
-      .pt_2()
-      .child(
-        TabBar::new("areas")
-          .selected_index(selected)
-          .on_click(cx.listener(|this, index: &usize, _, cx| {
-            // Only the view changes; nothing is started or stopped by switching.
-            this.area = if *index == 0 { Area::ScreenSharing } else { Area::Terminal };
-            cx.notify();
-          }))
-          .child(Tab::new().label("Screen Sharing"))
-          .child(Tab::new().label("Terminal")),
-      )
-      .children(activity.map(|text| div().text_sm().text_color(palette.success).child(text)))
+    }
   }
 
   /// The band at the top of the window: the name, a found update and the way into Settings.
@@ -225,23 +257,17 @@ impl Home {
         .primary()
         .on_click(cx.listener(|this, _, _, cx| this.open_settings(Page::About, cx)))
     });
-    TitleBar::new().child(
+    let palette = colors(cx);
+    let note = self.activity_note();
+    TitleBar::new().h(TOOLBAR_HEIGHT).pl(TITLE_BAR_INSET).bg(palette.rail).border_b_1().border_color(palette.border).child(
       h_flex()
         .size_full()
         .items_center()
-        .gap_2()
+        .gap_3()
         .pr_3()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ws_product::NAME))
+        .children(note.map(|text| div().text_sm().text_color(palette.success).child(text)))
         .child(div().flex_1())
-        .children(update)
-        .child(
-          Button::new("title-settings")
-            .ghost()
-            .small()
-            .icon(Icon::empty().path("icons/settings.svg"))
-            .tooltip("Settings (⌘,)")
-            .on_click(cx.listener(|this, _, _, cx| this.open_settings(Page::General, cx))),
-        ),
+        .children(update),
     )
   }
 }
@@ -256,8 +282,6 @@ impl Render for Home {
       (None, Area::ScreenSharing) if self.viewing.is_some() => self.viewing_page(cx),
       (None, Area::ScreenSharing) => self.start_page(cx),
     };
-    // The tabs stay out of Settings, which replaces the whole body.
-    let tabs = self.settings.is_none().then(|| self.area_tabs(cx));
     div()
       .track_focus(&self.focus)
       // Closing leaves Settings first, so that it does not end a connection that is out of sight.
@@ -272,17 +296,24 @@ impl Render for Home {
       .bg(cx.theme().background)
       .text_color(cx.theme().foreground)
       .child(self.title_bar(cx))
-      .children(tabs)
-      .children(self.requests(cx))
-      .children(self.watchers(cx))
-      .children(self.error.clone().map(|error| {
-        div().flex().items_center().justify_between().gap_3().p_3().text_color(cx.theme().danger).child(div().flex_1().child(error)).child(
-          Button::new("dismiss-error").label("Dismiss").ghost().on_click(cx.listener(|this, _, _, cx| {
-            this.error = None;
-            cx.notify();
-          })),
-        )
-      }))
-      .child(body)
+      .child(
+        h_flex().flex_1().min_h_0().items_stretch().child(self.rail(cx)).child(
+          v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .children(self.requests(cx))
+            .children(self.watchers(cx))
+            .children(self.error.clone().map(|error| {
+              div().flex().items_center().justify_between().gap_3().p_3().text_color(cx.theme().danger).child(div().flex_1().child(error)).child(
+                Button::new("dismiss-error").label("Dismiss").ghost().on_click(cx.listener(|this, _, _, cx| {
+                  this.error = None;
+                  cx.notify();
+                })),
+              )
+            }))
+            .child(body),
+        ),
+      )
   }
 }

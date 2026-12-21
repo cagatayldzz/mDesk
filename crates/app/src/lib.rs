@@ -4,7 +4,7 @@ mod computer;
 
 use gpui_kit::*;
 use std::time::Duration;
-use ws_ui::{Disconnect, Home, OpenSettings, Quit};
+use ws_ui::{Disconnect, Home, OpenSettings, Quit, TOOLBAR_HEIGHT};
 
 /// A window that stayed up this long counts as a successful start.
 const LAUNCH_SETTLE: Duration = Duration::from_secs(5);
@@ -32,7 +32,12 @@ pub fn run() {
     .detach();
     let options = WindowOptions {
       window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
-      titlebar: Some(TitlebarOptions { title: Some(ws_product::NAME.into()), ..gpui_kit::component::TitleBar::title_bar_options() }),
+      // The window buttons sit in the middle of the taller band.
+      titlebar: Some(TitlebarOptions {
+        title: Some(ws_product::NAME.into()),
+        traffic_light_position: Some(point(px(18.), TOOLBAR_HEIGHT / 2. - px(6.))),
+        ..gpui_kit::component::TitleBar::title_bar_options()
+      }),
       ..Default::default()
     };
     let name = computer::name();

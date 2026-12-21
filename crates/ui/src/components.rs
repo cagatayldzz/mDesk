@@ -3,9 +3,45 @@
 use crate::theme::Colors;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-  component::{h_flex, label::Label, v_flex},
+  component::{h_flex, label::Label, tooltip::Tooltip, v_flex, Icon},
   *,
 };
+
+/// A square icon button of the left rail. The chosen one is filled; the others light up under the pointer.
+pub(crate) fn rail_tab(
+  id: impl Into<ElementId>,
+  icon: &'static str,
+  tooltip: impl Into<SharedString>,
+  selected: bool,
+  palette: &Colors,
+  on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+  let (fill, hover) = (palette.chosen, palette.hover);
+  let tooltip: SharedString = tooltip.into();
+  div()
+    .id(id)
+    .size_9()
+    .rounded_md()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .cursor_pointer()
+    .text_color(if selected { palette.text } else { palette.text_secondary })
+    .when(selected, |tab| tab.bg(fill))
+    .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+    .child(Icon::empty().path(icon).size_5())
+    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+    .on_click(on_click)
+}
+
+/// The title of a page with the sentence that says what it is for.
+pub(crate) fn page_header(title: impl Into<SharedString>, description: impl Into<SharedString>, palette: &Colors) -> Div {
+  v_flex()
+    .gap_1()
+    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+    .child(Label::new(description.into()).text_sm().text_color(palette.text_secondary))
+}
 
 /// A name and what it means at the left, its control at the right.
 pub(crate) fn row(title: impl Into<SharedString>, description: impl Into<SharedString>, control: impl IntoElement, palette: &Colors) -> Div {

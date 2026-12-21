@@ -14,5 +14,5 @@ use gpui_kit::*;
 
 actions!(app, [Quit, Disconnect, OpenSettings]);
 
-pub use home::Home;
+pub use home::{Home, TOOLBAR_HEIGHT};
 pub use preferences::{Preferences, ThemeChoice};
