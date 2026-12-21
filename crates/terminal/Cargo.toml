@@ -1,0 +1,20 @@
+# Terminal sessions: a local shell or the system SSH client in a pseudo terminal
+
+[package]
+name = "ws-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Terminal sessions: a local shell or the system SSH client in a pseudo terminal"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+alacritty_terminal = "0.26"
+futures.workspace = true

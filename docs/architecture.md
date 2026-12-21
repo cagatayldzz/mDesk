@@ -3,6 +3,7 @@
 ```
 apps/mdesk-desktop ──► app ──► ui ──► link      discovery, encrypted connection, wire protocol
                                   ├─► capture   screen capture, H.264 encoding and decoding (depends on link)
+                                  ├─► terminal  local shell and SSH sessions in a pseudo terminal
                                   └─► updater   self-update from GitHub releases (see releasing.md)
 ```
 
@@ -38,6 +39,25 @@ a four byte big-endian length, one tag byte, then the payload, split over severa
 
 H.264 pictures depend on earlier ones, so an encoded picture is never thrown away. When the network is slower than the screen,
 the capture keeps only the newest surface and the encoder takes it once the previous picture has been sent.
+
+## Window areas
+
+The window has two tabs. Screen Sharing (the default) holds discovery, pairing approval, viewing and the sharing switch.
+Terminal holds shells. Switching tabs only changes what is drawn: it never starts or stops sharing or viewing, and the tab bar
+says while the screen is shared or another one is viewed.
+
+## Terminal sessions
+
+`terminal` runs a child process on a pseudo terminal and reads it with the `alacritty_terminal` emulator. Nothing starts without an
+explicit action, and the label of the destination stays visible for as long as the session exists.
+
+- **This Mac** runs the account's login shell (`$SHELL`). It needs no network, and only keystrokes in its own view reach it.
+- **Another Mac** runs `/usr/bin/ssh -l <account> -- <address>`. Authentication and host identity checks are SSH's own; no credential
+  is stored and the screen-sharing approval grants nothing here. The account and address are validated so that neither can act as an
+  option. If SSH fails the session ends with a message (Remote Login off, rejected login, dropped connection); it never falls back to
+  a local shell.
+
+The terminal has no part in the wire protocol above.
 
 ## Limits of this stage
 

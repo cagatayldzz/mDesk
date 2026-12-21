@@ -5,6 +5,7 @@ mod home;
 mod preferences;
 mod settings;
 mod sharing;
+mod terminal;
 mod theme;
 mod updates;
 mod viewing;

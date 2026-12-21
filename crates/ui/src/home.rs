@@ -5,6 +5,7 @@ use crate::{
   preferences::Preferences,
   settings::Page,
   sharing::Sharing,
+  terminal::Terminals,
   theme::{self, colors},
   updates::{AppUpdate, UPDATES_ENABLED},
   viewing::Viewing,
@@ -17,6 +18,7 @@ use gpui_kit::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     switch::Switch,
+    tab::{Tab, TabBar},
     ActiveTheme as _, Icon, Sizable as _, TitleBar,
   },
   *,
@@ -24,8 +26,21 @@ use gpui_kit::{
 use std::{collections::BTreeMap, path::PathBuf};
 use ws_link::{Network, Peer, PeerEvent};
 
+/// The two areas of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Area {
+  /// Showing this screen and viewing others. The default.
+  ScreenSharing,
+  /// Shells on this Mac and on other Macs.
+  Terminal,
+}
+
 /// The state of the window.
 pub struct Home {
+  /// The area that is showing. Switching it never starts or stops a sharing or viewing session.
+  pub(crate) area: Area,
+  /// The Terminal area's sessions.
+  pub(crate) terminals: Terminals,
   /// The name this computer shows to others.
   pub(crate) name: SharedString,
   /// Discovery; `None` when it could not start.
@@ -65,7 +80,10 @@ impl Home {
     let preferences = Preferences::load(&data_dir);
     theme::apply(preferences.theme, window, cx);
     let appearance = cx.observe_window_appearance(window, |this, window, cx| theme::apply(this.preferences.theme, window, cx));
+    let terminals = Terminals::new(window, cx);
     let mut home = Self {
+      area: Area::ScreenSharing,
+      terminals,
       name: name.into(),
       network: None,
       peers: BTreeMap::new(),
@@ -158,6 +176,46 @@ impl Home {
       .into_any_element()
   }
 
+  /// Opens the Terminal tab. Sharing and viewing carry on unchanged.
+  pub fn show_terminal(&mut self, cx: &mut Context<Self>) {
+    self.area = Area::Terminal;
+    cx.notify();
+  }
+
+  /// The tabs, with a note that stays visible while the screen is shared or another screen is viewed.
+  fn area_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    let palette = colors(cx);
+    let selected = match self.area {
+      Area::ScreenSharing => 0,
+      Area::Terminal => 1,
+    };
+    // Sharing and viewing go on while the Terminal tab is open, so the person is told here.
+    let activity = match (&self.sharing, &self.viewing) {
+      (Some(_), Some(_)) => Some("Sharing this screen · viewing another"),
+      (Some(_), None) => Some("Sharing this screen"),
+      (None, Some(_)) => Some("Viewing another screen"),
+      (None, None) => None,
+    };
+    h_flex()
+      .items_center()
+      .justify_between()
+      .gap_3()
+      .px_3()
+      .pt_2()
+      .child(
+        TabBar::new("areas")
+          .selected_index(selected)
+          .on_click(cx.listener(|this, index: &usize, _, cx| {
+            // Only the view changes; nothing is started or stopped by switching.
+            this.area = if *index == 0 { Area::ScreenSharing } else { Area::Terminal };
+            cx.notify();
+          }))
+          .child(Tab::new().label("Screen Sharing"))
+          .child(Tab::new().label("Terminal")),
+      )
+      .children(activity.map(|text| div().text_sm().text_color(palette.success).child(text)))
+  }
+
   /// The band at the top of the window: the name, a found update and the way into Settings.
   fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
     let update = matches!(self.update, AppUpdate::Available(_) | AppUpdate::Ready(..)).then(|| {
@@ -191,12 +249,15 @@ impl Home {
 /// Drawing the window.
 impl Render for Home {
   /// Requests and watchers stay on top, whatever else is shown.
-  fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let body = match self.settings {
-      Some(page) => self.settings_page(page, cx),
-      None if self.viewing.is_some() => self.viewing_page(cx),
-      None => self.start_page(cx),
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let body = match (self.settings, self.area) {
+      (Some(page), _) => self.settings_page(page, cx),
+      (None, Area::Terminal) => self.terminal_page(window, cx),
+      (None, Area::ScreenSharing) if self.viewing.is_some() => self.viewing_page(cx),
+      (None, Area::ScreenSharing) => self.start_page(cx),
     };
+    // The tabs stay out of Settings, which replaces the whole body.
+    let tabs = self.settings.is_none().then(|| self.area_tabs(cx));
     div()
       .track_focus(&self.focus)
       // Closing leaves Settings first, so that it does not end a connection that is out of sight.
@@ -211,6 +272,7 @@ impl Render for Home {
       .bg(cx.theme().background)
       .text_color(cx.theme().foreground)
       .child(self.title_bar(cx))
+      .children(tabs)
       .children(self.requests(cx))
       .children(self.watchers(cx))
       .children(self.error.clone().map(|error| {

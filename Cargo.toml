@@ -16,6 +16,7 @@ license = "Apache-2.0"
 ws-product = { path = "crates/product" }
 ws-link = { path = "crates/link" }
 ws-capture = { path = "crates/capture" }
+ws-terminal = { path = "crates/terminal" }
 ws-ui = { path = "crates/ui" }
 ws-updater = { path = "crates/updater" }
 ws-app = { path = "crates/app" }
